@@ -187,7 +187,18 @@ def load_bpf(BPF, verbose=False):
 
     text, dropped = prune_missing_probes(text)
 
-    cflags = ["-Wno-macro-redefined", "-Wno-tautological-compare"]
+    # These warnings come from the KERNEL's own headers meeting a newer clang,
+    # not from probes.c. Left on, they bury the one line that actually matters
+    # when a compile fails. --verbose turns everything back on.
+    cflags = [
+        "-Wno-macro-redefined",
+        "-Wno-tautological-compare",
+        "-Wno-duplicate-decl-specifier",
+        "-Wno-address-space",
+        "-Wno-unknown-warning-option",
+    ]
+    if verbose:
+        cflags = ["-Wno-macro-redefined"]
     try:
         bpf = BPF(text=text, cflags=cflags, debug=4 if verbose else 0)
     except Exception as exc:                                    # noqa: BLE001

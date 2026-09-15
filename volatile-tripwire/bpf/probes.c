@@ -130,12 +130,24 @@ struct u_msghdr { void *msg_name; int msg_namelen; struct u_iovec *msg_iov;
                   unsigned long msg_iovlen; };
 struct nlmsghdr_ { u32 nlmsg_len; u16 nlmsg_type; u16 nlmsg_flags; };
 
+/* The two fd-keyed maps are LRU so that entries belonging to a process which
+ * exited without close() are eventually evicted -- an implicit close at exit
+ * raises no close syscall, so nothing else would ever reap them.
+ *
+ * Declared with BPF_TABLE("lru_hash", ...) rather than the BPF_LRU_HASH()
+ * shorthand: the shorthand is absent from some shipped bcc versions, and when
+ * it is missing the line silently parses as an old-style function declaration
+ * and produces a wall of confusing errors. BPF_TABLE is the primitive that
+ * BPF_HASH itself is built on and is present everywhere.
+ *
+ * Argument order is (table type, key type, leaf type, NAME, max entries) --
+ * note that the name comes fourth here, not first as in BPF_HASH. */
 BPF_HASH(lineage, u32, u32, 65536);           /* tgid -> lineage root        */
-BPF_LRU_HASH(fdinfo, u64, struct fdinfo_t, 65536);
+BPF_TABLE("lru_hash", u64, struct fdinfo_t, fdinfo, 65536);
 BPF_HASH(openscratch, u64, struct classify_t, 10240);
 BPF_HASH(rdscratch, u64, struct rdctx_t, 10240);
 BPF_HASH(sockscratch, u64, u8, 10240);
-BPF_LRU_HASH(diagfd, u64, u8, 8192);          /* (tgid,fd) of SOCK_DIAG socks */
+BPF_TABLE("lru_hash", u64, u8, diagfd, 8192); /* (tgid,fd) of SOCK_DIAG socks */
 BPF_PERCPU_ARRAY(pbuf, struct pathbuf_t, 1);
 BPF_PERF_OUTPUT(events);
 
