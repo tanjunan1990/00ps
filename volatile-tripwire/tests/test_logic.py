@@ -311,6 +311,22 @@ class TestProcessScoring(unittest.TestCase):
             p.record(1.0, 1234, artifact)
         self.assertFalse(p.evaluate(2.0, c, 200)[0])
 
+    def test_breadth_never_exceeds_one(self):
+        """Processes exiting mid-sweep must not produce a >100% fraction.
+
+        Observed on a real run: 128 pids touched, 127 alive at evaluation
+        time, reported as breadth 1.008.
+        """
+        c = cfg()
+        p = ProcessEvidence()
+        for pid in range(1, 129):
+            p.record(1.0, pid, A_ENVIRON)
+        hit, detail = p.evaluate(2.0, c, live_pid_count=127)
+        self.assertTrue(hit)
+        self.assertLessEqual(detail["breadth"], 1.0)
+        self.assertEqual(detail["breadth"], 1.0)
+        self.assertEqual(detail["live_pids"], 128)
+
     def test_window_expiry(self):
         c = cfg(window_seconds=10.0)
         p = ProcessEvidence()

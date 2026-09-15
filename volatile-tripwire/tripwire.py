@@ -17,6 +17,7 @@ import argparse
 import errno
 import os
 import re
+import shutil
 import signal
 import sys
 import time
@@ -100,8 +101,13 @@ def invocation():
     """
     argv0 = sys.argv[0] or ""
     name = os.path.basename(argv0)
-    if name and not name.endswith(".py") and os.path.sep not in argv0:
-        return name
+    # sudo resolves the command and hands us an ABSOLUTE argv[0], so "does it
+    # contain a slash" is not a usable test. Ask PATH instead, and confirm it
+    # resolves to this very file before advertising it.
+    if name and not name.endswith(".py"):
+        found = shutil.which(name)
+        if found and os.path.realpath(found) == os.path.realpath(__file__):
+            return name
     return "python3 %s" % os.path.realpath(__file__)
 
 

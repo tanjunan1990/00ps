@@ -210,7 +210,14 @@ class ProcessEvidence(object):
         if not pids:
             return False, None
 
-        live = max(live_pid_count, 1)
+        # The denominator is counted at evaluation time, but the numerator
+        # accumulated over the whole window -- so processes that exited
+        # mid-sweep can leave us having touched MORE pids than are currently
+        # alive, and a naive ratio reports "128 of 127 live pids" = 1.008.
+        # Those pids were real and alive when they were read, so the honest
+        # denominator is "processes that existed during the window": at least
+        # as many as we actually touched.
+        live = max(live_pid_count, len(pids), 1)
         breadth = len(pids) / float(live)
         deep_pids = len(deep)
 
