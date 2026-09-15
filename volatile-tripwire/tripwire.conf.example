@@ -1,0 +1,27 @@
+{
+  "_comment": [
+    "volatile-tripwire configuration. Copy, edit, and pass with --config.",
+    "Every key below is optional; omitted keys use the built-in default.",
+    "An unknown key is a hard error rather than a silent no-op, so a typo",
+    "cannot leave you running on a default you believe you changed.",
+    "Run `python3 tripwire.py --show-config` to print the effective values",
+    "together with the rationale for each one.",
+    "",
+    "NOTE: _comment is itself not a valid key -- delete this block before use."
+  ],
+
+  "window_seconds": 60.0,
+  "eval_interval_seconds": 1.0,
+
+  "memory_coverage_threshold": 0.8,
+  "process_breadth_threshold": 0.7,
+  "process_deep_pids_threshold": 20,
+  "network_tables_threshold": 2,
+
+  "trigger_namespaces_required": 2,
+  "refire_cooldown_seconds": null,
+
+  "logfile": "/var/log/volatile-tripwire.log",
+  "max_journal_records": 20000,
+  "lineage_idle_gc_seconds": 300.0
+}

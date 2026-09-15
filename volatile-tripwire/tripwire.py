@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""volatile-tripwire -- behavioural detection of live volatile-data acquisition.
+
+Run as root:   sudo python3 tripwire.py --foreground
+
+Detects the structural act of acquisition -- systematic, near-complete,
+read-only enumeration of a volatile namespace by a single actor in a short
+window -- across three namespaces: physical memory, the running process set,
+and network connection state.  It matches on BEHAVIOUR, never on tool names or
+command lines, because in a real deployment you do not know what the examiner
+will run.
+
+The response is log-only and non-destructive.
+"""
+
+import argparse
+import errno
+import os
+import re
+import signal
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from tripwire import config as config_mod          # noqa: E402
+from tripwire import response as response_mod      # noqa: E402
+from tripwire.engine import Engine                 # noqa: E402
+from tripwire.extents import MemoryExtents, human  # noqa: E402
+from tripwire.lineage import seed_bpf_map          # noqa: E402
+
+BPF_SOURCE = os.path.join(HERE, "bpf", "probes.c")
+
+# ksys_setsid is the modern in-kernel entry point; the others are fallbacks for
+# older or differently-configured kernels.  See _attach_setsid().
+SETSID_SYMBOLS = ("ksys_setsid", "__x64_sys_setsid", "sys_setsid")
+
+
+# ---------------------------------------------------------------------------
+# Prerequisites -- fail loudly, with the actual command to fix it
+# ---------------------------------------------------------------------------
+
+def require_root():
+    if os.geteuid() != 0:
+        die(
+            "must run as root.\n"
+            "  eBPF program loading, /proc/iomem and /proc/kcore all require it.\n"
+            "  try:  sudo python3 %s" % sys.argv[0]
+        )
+
+
+def import_bcc():
+    try:
+        from bcc import BPF                                     # noqa: F401
+    except ImportError as exc:
+        die(
+            "could not import bcc (%s).\n"
+            "\n"
+            "  Install it on Ubuntu with:\n"
+            "      sudo apt-get update\n"
+            "      sudo apt-get install -y bpfcc-tools python3-bpfcc "
+            "libbpfcc linux-headers-$(uname -r)\n"
+            "\n"
+            "  Note that python3-bpfcc installs into the SYSTEM python3. If you\n"
+            "  are inside a virtualenv, either leave it or create it with\n"
+            "  --system-site-packages." % exc
+        )
+    from bcc import BPF
+    return BPF
+
+
+def check_kernel_headers():
+    release = os.uname().release
+    build = "/lib/modules/%s/build" % release
+    if os.path.isdir(build) or os.path.exists("/sys/kernel/btf/vmlinux"):
+        return
+    die(
+        "no kernel headers and no BTF found.\n"
+        "  looked for: %s\n"
+        "              /sys/kernel/btf/vmlinux\n"
+        "\n"
+        "  bcc compiles its C at runtime and needs one of them. Install with:\n"
+        "      sudo apt-get install -y linux-headers-%s\n"
+        "\n"
+        "  On EC2 with the AWS kernel flavour you may need:\n"
+        "      sudo apt-get install -y linux-headers-aws" % (build, release)
+    )
+
+
+def die(msg):
+    sys.stderr.write("volatile-tripwire: FATAL: %s\n" % msg)
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# BPF loading
+# ---------------------------------------------------------------------------
+
+TRACEFS_DIRS = ("/sys/kernel/tracing/events", "/sys/kernel/debug/tracing/events")
+
+
+def tracepoint_exists(category, event):
+    """Is this tracepoint present on the running kernel?
+
+    Returns True if we cannot tell (tracefs not mounted), so an unreadable
+    tracefs never causes us to silently drop probes that would have worked.
+    """
+    seen_any = False
+    for base in TRACEFS_DIRS:
+        if os.path.isdir(base):
+            seen_any = True
+            if os.path.isdir(os.path.join(base, category, event)):
+                return True
+    return not seen_any
+
+
+def strip_probe(text, category, event):
+    """Remove one TRACEPOINT_PROBE block from the source, braces and all.
+
+    Needed because bcc loads every program in one go: a single tracepoint that
+    does not exist on this kernel would otherwise fail the whole load. Syscall
+    tracepoint availability varies (openat2 is 5.6+, plain open does not exist
+    on some architectures), and losing one probe is much better than losing the
+    sensor.
+    """
+    marker = "TRACEPOINT_PROBE(%s, %s)" % (category, event)
+    start = text.find(marker)
+    if start < 0:
+        return text
+    brace = text.find("{", start)
+    if brace < 0:
+        return text
+    depth, i = 0, brace
+    while i < len(text):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    return text[:start] + text[i + 1:]
+
+
+def prune_missing_probes(text):
+    """Drop probes for tracepoints this kernel does not have.
+
+    Returns (text, dropped_names).  The sched_* tracepoints are not pruned:
+    they exist on every kernel we can run on, and losing lineage tracking would
+    make every other signal meaningless rather than merely incomplete.
+    """
+    dropped = []
+    for name in sorted(set(re.findall(r"TRACEPOINT_PROBE\(syscalls,\s*(\w+)\)", text))):
+        if not tracepoint_exists("syscalls", name):
+            text = strip_probe(text, "syscalls", name)
+            dropped.append(name)
+    return text, dropped
+
+
+def load_bpf(BPF, verbose=False):
+    with open(BPF_SOURCE) as fh:
+        text = fh.read()
+
+    # Exclude ourselves in the kernel rather than in userspace. The tool reads
+    # /proc constantly (live pid counts, lineage seeding, cmdline capture); if
+    # those reads were emitted as events the sensor would detect itself as a
+    # process-set sweep on the very first tick.
+    text = text.replace("SELF_TGID", str(os.getpid()))
+
+    text, dropped = prune_missing_probes(text)
+
+    cflags = ["-Wno-macro-redefined", "-Wno-tautological-compare"]
+    try:
+        bpf = BPF(text=text, cflags=cflags, debug=4 if verbose else 0)
+    except Exception as exc:                                    # noqa: BLE001
+        die(
+            "failed to compile or load the eBPF programs:\n\n%s\n\n"
+            "  This is usually missing kernel headers, a kernel without\n"
+            "  CONFIG_FTRACE_SYSCALLS, or a bcc too old for this kernel.\n"
+            "  Re-run with --verbose for the full compiler output." % exc
+        )
+    return bpf, dropped
+
+
+def attach_setsid(bpf):
+    """Attach the setsid kretprobe, tolerating a missing symbol.
+
+    Without it, lineage roots are still correct for every process that existed
+    at startup and for their descendants -- but a NEW session created later
+    (a fresh SSH login, a daemonising collector) inherits its parent's root
+    instead of starting its own, which merges distinct actors.  Degraded, not
+    broken, so a missing symbol is a warning rather than a fatal error.
+    """
+    for sym in SETSID_SYMBOLS:
+        try:
+            bpf.attach_kretprobe(event=sym, fn_name="trace_setsid_ret")
+            return sym
+        except Exception:                                       # noqa: BLE001
+            continue
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Startup banner
+# ---------------------------------------------------------------------------
+
+def banner(cfg, extents, args, setsid_sym, seeded, dropped):
+    line = "=" * 72
+    out = [line, "  volatile-tripwire -- live volatile acquisition detector", line]
+
+    out.append("")
+    out.append("  LOGFILE: %s" % cfg.logfile)
+    out.append("")
+    out.append("      read it with:   sudo python3 %s --tail" % os.path.abspath(__file__))
+    out.append("      or raw JSONL:   sudo cat %s" % cfg.logfile)
+    out.append("      or with jq:     sudo jq . %s" % cfg.logfile)
+    out.append("")
+
+    out.append("  memory extents")
+    for entry in extents.summary():
+        out.append("      %s" % entry)
+    if extents.degraded:
+        out.append("")
+        out.append("  *** DEGRADED: %s" % extents.degraded_reason)
+        out.append("  *** /proc/kcore coverage will be computed against total RAM with")
+        out.append("  *** no sparse-region handling, and will OVER-report. Every other")
+        out.append("  *** namespace is unaffected.")
+    out.append("")
+
+    out.append("  detection")
+    out.append(
+        "      trigger        : hits in >= %d of 3 namespaces within %.0fs%s"
+        % (
+            cfg.trigger_namespaces_required,
+            cfg.window_seconds,
+            "   [--sensitive]" if cfg.trigger_namespaces_required == 1 else "",
+        )
+    )
+    out.append("      memory         : coverage >= %.2f of a target's real extent"
+               % cfg.memory_coverage_threshold)
+    out.append(
+        "      process        : breadth >= %.2f with a sensitive artifact, "
+        "OR >= %d deep pids"
+        % (cfg.process_breadth_threshold, cfg.process_deep_pids_threshold)
+    )
+    out.append("      network        : >= %d /proc/net tables, OR any sock_diag dump"
+               % cfg.network_tables_threshold)
+    out.append("")
+
+    out.append("  attribution")
+    out.append("      lineage seeded : %d live pids -> session-leader roots" % seeded)
+    if setsid_sym:
+        out.append("      setsid probe   : attached to %s" % setsid_sym)
+    else:
+        out.append("      setsid probe   : NOT ATTACHED -- new sessions created from now")
+        out.append("                       on will inherit their parent's lineage root")
+    out.append("")
+
+    if dropped:
+        out.append("  *** these syscall tracepoints are absent on this kernel and their")
+        out.append("  *** probes were dropped, so the paths they cover are NOT watched:")
+        out.append("  ***   %s" % ", ".join(dropped))
+        out.append("")
+
+    out.append("  response       : log-only, non-destructive%s"
+               % (" + stdout echo" if args.foreground else ""))
+    out.append("")
+    out.append(line)
+    out.append("  watching. ctrl-c to stop.")
+    out.append(line)
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Main loop
+# ---------------------------------------------------------------------------
+
+class Runner(object):
+    def __init__(self, engine, args):
+        self.engine = engine
+        self.args = args
+        self.running = True
+        self.lost = 0
+        # bpf_ktime_get_ns() is CLOCK_MONOTONIC. Convert to wall clock once so
+        # every timestamp in the log is a real time an examiner can correlate.
+        self.mono_to_wall = time.time() - time.clock_gettime(time.CLOCK_MONOTONIC)
+
+    def on_event(self, _cpu, data, _size):
+        e = self.bpf["events"].event(data)
+        ts = e.ts / 1e9 + self.mono_to_wall
+        self.engine.handle_event(
+            ts=ts,
+            evt_type=e.type,
+            root_pid=e.root_pid,
+            leaf_pid=e.leaf_pid,
+            leaf_comm=e.comm.decode("utf-8", "replace"),
+            target_pid=e.target_pid,
+            arg32=e.arg32,
+            off=e.off,
+            length=e.len,
+        )
+
+    def on_lost(self, count):
+        self.lost += count
+
+    def stop(self, *_):
+        self.running = False
+
+    def run(self, bpf):
+        self.bpf = bpf
+        bpf["events"].open_perf_buffer(
+            self.on_event, page_cnt=256, lost_cb=self.on_lost
+        )
+        signal.signal(signal.SIGINT, self.stop)
+        signal.signal(signal.SIGTERM, self.stop)
+
+        interval = self.engine.config.eval_interval_seconds
+        next_tick = time.time() + interval
+        while self.running:
+            try:
+                bpf.perf_buffer_poll(timeout=200)
+            except KeyboardInterrupt:
+                break
+            except IOError as exc:
+                if exc.errno == errno.EINTR:
+                    continue
+                raise
+            now = time.time()
+            if now >= next_tick:
+                self.engine.tick(now)
+                next_tick = now + interval
+        return self.lost
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(
+        prog="tripwire.py",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("-c", "--config", metavar="PATH",
+                   help="JSON config file (see tripwire.conf.example)")
+    p.add_argument("-l", "--logfile", metavar="PATH",
+                   help="where to append event records "
+                        "(default: %s)" % config_mod.DEFAULTS["logfile"])
+    p.add_argument("-w", "--window", type=float, metavar="SECONDS",
+                   help="sliding burst window (default: %s)"
+                        % config_mod.DEFAULTS["window_seconds"])
+    p.add_argument("--sensitive", action="store_true",
+                   help="fire on a SINGLE namespace hit instead of 2 of 3")
+    p.add_argument("-f", "--foreground", action="store_true",
+                   help="also echo fires to stdout (the tool never daemonises;"
+                        " this only adds the echo)")
+    p.add_argument("--tail", action="store_true",
+                   help="pretty-print the logfile and exit")
+    p.add_argument("--show-extents", action="store_true",
+                   help="print the computed memory extents and exit "
+                        "(no eBPF loading; useful for checking the kcore maths)")
+    p.add_argument("--show-config", action="store_true",
+                   help="print the effective config with rationale and exit")
+    p.add_argument("--verbose", action="store_true",
+                   help="dump the generated BPF C on a compile failure")
+    return p.parse_args(argv)
+
+
+def build_config(args):
+    overrides = {}
+    if args.logfile:
+        overrides["logfile"] = args.logfile
+    if args.window:
+        overrides["window_seconds"] = args.window
+    if args.sensitive:
+        overrides["trigger_namespaces_required"] = 1
+    try:
+        return config_mod.load(args.config, overrides)
+    except (IOError, OSError, ValueError) as exc:
+        die("config: %s" % exc)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    cfg = build_config(args)
+
+    if args.show_config:
+        print("effective configuration:\n")
+        print(cfg.describe())
+        print("\nrationale:\n")
+        for key in sorted(config_mod.RATIONALE):
+            print("  %s" % key)
+            print("      %s" % config_mod.RATIONALE[key])
+        return 0
+
+    if args.tail:
+        print(response_mod.tail(cfg.logfile))
+        return 0
+
+    require_root()
+
+    extents = MemoryExtents()
+    if args.show_extents:
+        for entry in extents.summary():
+            print(entry)
+        if extents.degraded:
+            print("DEGRADED: %s" % extents.degraded_reason)
+        else:
+            print("\nkcore RAM-backed file-offset runs (first 8):")
+            for i, (lo, hi) in enumerate(extents.kcore_extent):
+                if i >= 8:
+                    print("  ... and %d more" % (len(extents.kcore_extent) - 8))
+                    break
+                print("  0x%012x - 0x%012x  (%s)" % (lo, hi, human(hi - lo)))
+        return 0
+
+    check_kernel_headers()
+    BPF = import_bcc()
+
+    hooks = [response_mod.JsonlLogHook(cfg.logfile)]
+    if args.foreground:
+        hooks.append(response_mod.StdoutHook())
+    hook = response_mod.MultiHook(hooks)
+
+    engine = Engine(cfg, extents, hook)
+
+    bpf, dropped = load_bpf(BPF, verbose=args.verbose)
+    setsid_sym = attach_setsid(bpf)
+    seeded = seed_bpf_map(bpf["lineage"], skip_pid=os.getpid())
+
+    print(banner(cfg, extents, args, setsid_sym, seeded, dropped))
+    sys.stdout.flush()
+
+    runner = Runner(engine, args)
+    try:
+        lost = runner.run(bpf)
+    finally:
+        hook.close()
+
+    print("\nstopped. %d event record(s) written to %s" % (engine.fire_count, cfg.logfile))
+    if lost:
+        # Honest reporting: dropped samples mean coverage was UNDER-counted,
+        # so a miss is possible. Never silently swallow this.
+        print(
+            "WARNING: the kernel dropped %d perf sample(s). Coverage figures\n"
+            "         for that period are under-counted. Raise page_cnt or\n"
+            "         FLUSH_BYTES if this recurs." % lost
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

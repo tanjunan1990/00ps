@@ -150,14 +150,28 @@ nothing.
 The countable extent is derived from kcore's own ELF64 program headers:
 
 1. Read kcore's ELF header and program header table.
-2. The kernel direct map is a contiguous 1:1 mapping of physical address space,
-   exposed as one large `PT_LOAD`. Select the `PT_LOAD` with the largest
-   `p_filesz` whose `p_vaddr` lies in the direct-map region.
-3. For that segment, the file offset of physical address `P` is
-   `p_offset + P`.
-4. Intersect with the `System RAM` ranges from `/proc/iomem` to produce a set
-   of kcore file-offset intervals whose total length is approximately
-   `ram_bytes`.
+2. The kernel direct map is a 1:1 mapping of physical memory, so for a
+   direct-map segment `virtual = physical + K` for one constant `K`
+   (`PAGE_OFFSET`). KASLR randomises `K`, so it must not be hardcoded. Recover
+   it from the data: each (segment, RAM range) pair is a hypothesis for `K`.
+3. Score each hypothesis by how much physical RAM it explains, counting **only
+   segments that land essentially entirely inside System RAM** (99.9%, to
+   absorb page-alignment slop).
+4. Translate the RAM ranges through the winning `K` into kcore file offsets.
+
+> **Correction, made during implementation.** This section originally said
+> "select the `PT_LOAD` with the largest `p_filesz`". That is wrong: on x86_64
+> the vmalloc region is a 32 TiB window and dwarfs the direct map, so the
+> largest segment is vmalloc, not RAM.
+>
+> The first scoring function written here was wrong too, for a subtler reason.
+> Scoring a hypothesis by "how many bytes of RAM do the segments cover under
+> `K`" is won by *any* hypothesis that drags the 32 TiB vmalloc segment across
+> the RAM ranges — a blanket that large covers all of RAM wherever you anchor
+> it — so a wrong `K` ties with the right one and the winner is whichever the
+> loop happened to see first. Requiring a segment to *fit inside* RAM rather
+> than merely *overlap* it fixes this: a direct-map segment fits by
+> construction, and vmalloc, vmemmap and kernel text never can.
 
 The consequences are the point of the exercise:
 
@@ -388,8 +402,12 @@ contains:
 - `timestamp` (ISO 8601, plus monotonic ns)
 - `trigger` — which namespaces hit, and the metric values that crossed
   threshold
-- `actor` — lineage root pid, comm, cmdline (if still available), first-seen
-  time; and the leaf pid + comm that did the work
+- `actor` — lineage root pid, comm, cmdline (if still available); and
+  `leaves`: every process in the lineage that contributed inside the window,
+  each with the namespaces it touched and its event count. (Revised during
+  implementation from "the leaf pid that did the work": with a script driving
+  four children, one leaf is both uninformative and frequently the wrong
+  one to name.)
 - `evidence` — per-namespace detail: per-target coverage fractions and extent
   sizes; pids touched and artifact classes; tables read and sock_diag dumps;
   any supplementary module-load records
