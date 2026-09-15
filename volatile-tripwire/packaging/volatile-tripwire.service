@@ -10,7 +10,13 @@ Conflicts=shutdown.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/volatile-tripwire --config /etc/volatile-tripwire/tripwire.conf
+# --foreground does NOT mean "do not daemonize" (this tool never daemonizes).
+# It means "also echo each detection to stdout" -- and under systemd, stdout is
+# the journal. Without it, a detection reaches the logfile and nowhere else:
+# journalctl shows nothing, and every standard alerting path that watches the
+# journal sees nothing. Running as a service is exactly when nobody is looking
+# at the logfile, so this is the case that needs it most.
+ExecStart=/usr/local/bin/volatile-tripwire --foreground --config /etc/volatile-tripwire/tripwire.conf
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
