@@ -1,0 +1,33 @@
+[Unit]
+Description=volatile-tripwire: live volatile-acquisition detector
+Documentation=file:/opt/volatile-tripwire/README.md
+# Start early. The tool cannot score reads that happened before it was
+# watching, so the sooner it is up the smaller its blind window.
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/volatile-tripwire --config /etc/volatile-tripwire/tripwire.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+# Root is required, not merely convenient: loading eBPF programs, reading
+# /proc/iomem, and reading /proc/kcore each need privilege that cannot be
+# dropped without losing a namespace.
+User=root
+
+# Deliberately NOT hardened with ProtectProc=, PrivateTmp=, ProtectKernelTunables=
+# or a restricted ProcSubset=. Every one of those hides exactly the interfaces
+# this tool exists to watch, and would silently blind it rather than fail loudly.
+NoNewPrivileges=no
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=volatile-tripwire
+
+[Install]
+WantedBy=sysinit.target

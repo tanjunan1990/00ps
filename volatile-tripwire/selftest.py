@@ -47,7 +47,9 @@ import struct
 import sys
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# realpath, not abspath: abspath does not resolve symlinks, and the
+# installed entry point is a symlink from /usr/local/bin.
+HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 from tripwire.extents import human, kcore_backed_ranges, parse_maps  # noqa: E402

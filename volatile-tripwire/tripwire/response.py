@@ -50,9 +50,25 @@ class JsonlLogHook(ResponseHook):
         directory = os.path.dirname(os.path.abspath(path))
         if directory and not os.path.isdir(directory):
             os.makedirs(directory)
-        self._fh = open(path, "a")
+        self._fh = None
+        self.reopen()
+
+    def reopen(self):
+        """Close and reopen the logfile. Called on SIGHUP.
+
+        This is what makes ordinary logrotate work. The alternative,
+        ``copytruncate``, races: anything written between logrotate's copy and
+        its truncate is lost, and losing a detection record is the one thing
+        this file exists to prevent.
+        """
+        if self._fh is not None:
+            try:
+                self._fh.close()
+            except (IOError, OSError):
+                pass
+        self._fh = open(self.path, "a")
         try:
-            os.chmod(path, 0o600)
+            os.chmod(self.path, 0o600)
         except OSError:
             pass
 
@@ -98,6 +114,12 @@ class MultiHook(ResponseHook):
     def close(self):
         for hook in self.hooks:
             hook.close()
+
+    def reopen(self):
+        for hook in self.hooks:
+            reopen = getattr(hook, "reopen", None)
+            if reopen:
+                reopen()
 
 
 # ---------------------------------------------------------------------------

@@ -21,9 +21,12 @@ import signal
 import sys
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# realpath, not abspath: abspath does not resolve symlinks, and the
+# installed entry point is a symlink from /usr/local/bin.
+HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
+from tripwire import __version__                   # noqa: E402
 from tripwire import config as config_mod          # noqa: E402
 from tripwire import response as response_mod      # noqa: E402
 from tripwire.engine import Engine                 # noqa: E402
@@ -46,7 +49,7 @@ def require_root():
         die(
             "must run as root.\n"
             "  eBPF program loading, /proc/iomem and /proc/kcore all require it.\n"
-            "  try:  sudo python3 %s" % sys.argv[0]
+            "  try:  sudo %s" % invocation()
         )
 
 
@@ -86,6 +89,20 @@ def check_kernel_headers():
         "  On EC2 with the AWS kernel flavour you may need:\n"
         "      sudo apt-get install -y linux-headers-aws" % (build, release)
     )
+
+
+def invocation():
+    """How to re-invoke this program, phrased the way the user actually ran it.
+
+    Installed, that is the `volatile-tripwire` command on PATH; from a source
+    checkout it is `python3 /path/to/tripwire.py`. Printing the wrong one in
+    the banner sends people to a command that does not exist on their box.
+    """
+    argv0 = sys.argv[0] or ""
+    name = os.path.basename(argv0)
+    if name and not name.endswith(".py") and os.path.sep not in argv0:
+        return name
+    return "python3 %s" % os.path.realpath(__file__)
 
 
 def die(msg):
@@ -212,7 +229,7 @@ def banner(cfg, extents, args, setsid_sym, seeded, dropped):
     out.append("")
     out.append("  LOGFILE: %s" % cfg.logfile)
     out.append("")
-    out.append("      read it with:   sudo python3 %s --tail" % os.path.abspath(__file__))
+    out.append("      read it with:   sudo %s --tail" % invocation())
     out.append("      or raw JSONL:   sudo cat %s" % cfg.logfile)
     out.append("      or with jq:     sudo jq . %s" % cfg.logfile)
     out.append("")
@@ -307,6 +324,12 @@ class Runner(object):
     def stop(self, *_):
         self.running = False
 
+    def reopen_logs(self, *_):
+        """SIGHUP: reopen the logfile so logrotate can rotate under us."""
+        reopen = getattr(self.engine.hook, "reopen", None)
+        if reopen:
+            reopen()
+
     def run(self, bpf):
         self.bpf = bpf
         bpf["events"].open_perf_buffer(
@@ -314,6 +337,7 @@ class Runner(object):
         )
         signal.signal(signal.SIGINT, self.stop)
         signal.signal(signal.SIGTERM, self.stop)
+        signal.signal(signal.SIGHUP, self.reopen_logs)
 
         interval = self.engine.config.eval_interval_seconds
         next_tick = time.time() + interval
@@ -365,6 +389,8 @@ def parse_args(argv=None):
                    help="print the effective config with rationale and exit")
     p.add_argument("--verbose", action="store_true",
                    help="dump the generated BPF C on a compile failure")
+    p.add_argument("--version", action="version",
+                   version="volatile-tripwire %s" % __version__)
     return p.parse_args(argv)
 
 

@@ -25,6 +25,7 @@ sudo jq . /var/log/volatile-tripwire.log # raw JSONL
 
 - [The detection model, in plain English](#the-detection-model-in-plain-english)
 - [Install](#install)
+- [Uninstall](#uninstall)
 - [Running it](#running-it)
 - [Reading the log](#reading-the-log)
 - [Configuration](#configuration)
@@ -149,19 +150,82 @@ sudo python3 /usr/share/bcc/tools/execsnoop   # ctrl-c after a second
 > `bcc` unless the venv was created with `--system-site-packages`. Simplest fix:
 > do not use a venv.
 
-### The tool itself
+### Installing it
 
-No build step and no dependencies beyond bcc and the standard library.
+Three ways, depending on what you want.
+
+#### 1. As a Debian package (recommended)
+
+This is what makes it a real system tool: `apt` owns the files, the bcc
+dependency is *declared* rather than documented, `apt remove` cleans up after
+itself, and your config in `/etc` is a registered conffile that survives
+upgrades.
 
 ```bash
-git clone <this repo>   # or scp the volatile-tripwire/ directory across
 cd volatile-tripwire
-sudo python3 tripwire.py --show-extents    # sanity check, loads no eBPF
+./packaging/build-deb.sh                          # build it on the target box
+sudo apt install ./volatile-tripwire_1.0.0_all.deb
 ```
 
-`--show-extents` is the fastest way to confirm the memory maths works on your
-box before you load anything into the kernel. It should print your real RAM
-size and a kcore extent of roughly the same size.
+You then have a `volatile-tripwire` command on `PATH`, a systemd unit, and
+logrotate wired up:
+
+```bash
+sudo volatile-tripwire --show-extents     # check the memory maths first
+sudo volatile-tripwire --foreground
+sudo systemctl enable --now volatile-tripwire
+sudo volatile-tripwire --tail
+```
+
+The package deliberately does **not** start the service on install — it runs as
+root and loads eBPF programs, so that is your decision to make, not the
+installer's.
+
+#### 2. With the installer script
+
+Same result without building a package. Installs dependencies, puts the code in
+`/opt/volatile-tripwire`, links the command into `/usr/local/bin`, installs the
+systemd unit and logrotate config, and finishes by checking the extent maths on
+your kernel.
+
+```bash
+sudo ./install.sh
+sudo ./install.sh --uninstall    # removes everything except config and logfile
+```
+
+> The `.deb` installs the command to `/usr/bin` and `install.sh` uses
+> `/usr/local/bin`. That is deliberate: `/usr/local` is reserved for what the
+> administrator installs by hand, which is exactly what `install.sh` is.
+
+#### 3. Straight from the source directory
+
+No install step at all. Everything works in place.
+
+```bash
+sudo python3 tripwire.py --show-extents
+sudo python3 tripwire.py --foreground
+```
+
+### What gets installed where
+
+| Path | What |
+|---|---|
+| `/opt/volatile-tripwire/` | the code |
+| `/usr/bin/volatile-tripwire` (deb) or `/usr/local/bin/…` (install.sh) | the command |
+| `/etc/volatile-tripwire/tripwire.conf` | config, preserved across upgrades |
+| `/lib/systemd/system/volatile-tripwire.service` | the service unit |
+| `/etc/logrotate.d/volatile-tripwire` | weekly rotation, 52 kept, compressed |
+| `/var/log/volatile-tripwire.log` | the evidence. Never removed by uninstall or purge |
+
+The service unit is **not** hardened with `ProtectProc=`, `ProcSubset=` or
+`PrivateTmp=`. Every one of those hides exactly the interfaces this tool exists
+to watch — it would blind the detector silently rather than fail loudly, which
+is the worst possible outcome for a tripwire.
+
+Logrotate sends `SIGHUP` and the tool reopens its logfile. `copytruncate` is
+deliberately not used: it loses anything written between the copy and the
+truncate, and losing a detection record is the one failure this design will not
+accept.
 
 ---
 
@@ -187,6 +251,7 @@ Leave it running; `ctrl-c` to stop.
 | `--show-extents` | Print computed memory extents and exit (no eBPF) |
 | `--show-config` | Print effective config with rationale and exit |
 | `--verbose` | Dump BPF compiler output on a load failure |
+| `--version` | Print the version and exit |
 
 **`--foreground` does not mean "do not daemonize"** — the tool never
 daemonizes, it always runs in the foreground. The flag only adds the stdout
@@ -195,9 +260,14 @@ echo. To run it as a background service use `systemd`, `nohup` or `tmux`.
 ### Running it as a service
 
 ```bash
-sudo nohup python3 /opt/volatile-tripwire/tripwire.py \
-     >/var/log/volatile-tripwire.out 2>&1 &
+sudo systemctl enable --now volatile-tripwire
+sudo systemctl status volatile-tripwire
+sudo journalctl -u volatile-tripwire -f        # startup banner and warnings
 ```
+
+The unit starts early (`Before=sysinit.target`), because the tool cannot score
+reads that happened before it was watching — the sooner it is up, the smaller
+its blind window.
 
 ---
 
@@ -558,6 +628,19 @@ not know is worse than no tripwire.
 
 ---
 
+## Uninstall
+
+```bash
+sudo apt remove volatile-tripwire        # if installed from the .deb
+sudo ./install.sh --uninstall            # if installed with the script
+```
+
+Neither removes `/var/log/volatile-tripwire.log`. It is evidence, and a tool
+that deletes evidence on uninstall would be a strange thing to call a forensic
+tripwire. Remove it yourself if you want it gone.
+
+---
+
 ## File map
 
 ```
@@ -574,6 +657,11 @@ volatile-tripwire/
 │   ├── engine.py            sliding window, trigger logic, event records
 │   └── response.py          ResponseHook interface + JSONL/stdout hooks
 ├── tests/test_logic.py      unit tests for everything that is pure logic
+├── install.sh               install to /opt + /usr/local/bin + systemd
+├── packaging/
+│   ├── build-deb.sh         builds a .deb with a declared bcc dependency
+│   ├── volatile-tripwire.service
+│   └── volatile-tripwire.logrotate
 ├── selftest.py              per-namespace probes (plumbing validation)
 ├── selftest.sh              runs them as separate children (attribution test)
 └── tripwire.conf.example

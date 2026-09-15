@@ -1,0 +1,19 @@
+# Detection records are evidence: keep them a long time, compress the old ones,
+# and never lose a line to a rotation race.
+/var/log/volatile-tripwire.log {
+    weekly
+    rotate 52
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 root root
+    postrotate
+        # The tool holds the logfile open. SIGHUP makes it reopen, which is why
+        # copytruncate is not used here -- copytruncate loses anything written
+        # between the copy and the truncate, and losing a detection record is
+        # the one failure this file exists to prevent.
+        systemctl reload volatile-tripwire 2>/dev/null || \
+            pkill -HUP -f 'volatile-tripwire' 2>/dev/null || true
+    endscript
+}

@@ -29,6 +29,14 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PY=python3
 MODE="${1:---quick}"
 
+# Prefer the installed command if there is one, so the instructions printed
+# below are the ones that will actually work on this box.
+if command -v volatile-tripwire >/dev/null 2>&1; then
+    TRIPWIRE="volatile-tripwire"
+else
+    TRIPWIRE="$PY $HERE/tripwire.py"
+fi
+
 if [ "$(id -u)" -ne 0 ]; then
     echo "selftest: must run as root (sudo $0)" >&2
     exit 1
@@ -41,7 +49,7 @@ echo " be attributed to -- not the child pids below)"
 echo "==============================================================="
 echo
 echo "Make sure the tripwire is already running in another terminal:"
-echo "    sudo python3 $HERE/tripwire.py --foreground"
+echo "    sudo $TRIPWIRE --foreground"
 echo
 sleep 2
 
@@ -73,10 +81,11 @@ echo "==============================================================="
 echo " self-test complete."
 echo
 echo " The tripwire evaluates on a 1s tick, so give it a moment, then:"
-echo "     sudo python3 $HERE/tripwire.py --tail"
+echo "     sudo $TRIPWIRE --tail"
 echo
-echo " Expect ONE record whose actor.root_pid is $$ (this script), with"
-echo " leaf_pid pointing at whichever child acted last. If you instead see"
-echo " nothing, check that the tripwire was running BEFORE this script"
-echo " started -- it cannot score reads it never saw."
+echo " Expect ONE record whose actor.root_pid is $$ (this script), listing"
+echo " each child above under actor.leaves against the namespace it hit."
+echo " Separate records per child would mean lineage attribution is broken."
+echo " No record at all usually means the tripwire was not running BEFORE"
+echo " this script started -- it cannot score reads it never saw."
 echo "==============================================================="
