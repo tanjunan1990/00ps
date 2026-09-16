@@ -10,9 +10,9 @@ Everything needed is in this one file. The source code is a separate upload
 (`CODE-BUNDLE.md`); you do not need it to explain the concepts, only to discuss
 the implementation.
 
-Last updated: 2026-09-15. Status: working, deployed and tested on an Ubuntu
-EC2 instance. Several known gaps, listed at the end, deliberately not yet
-fixed.
+Last updated: 2026-09-16. Status: working, deployed and tested on an Ubuntu
+EC2 instance against real acquisition tools. Several known gaps, listed at
+the end, deliberately not yet fixed.
 
 ---
 
@@ -39,8 +39,12 @@ may be observed and recorded. A machine's owner would very much like to be told
 that someone just copied all of memory — which is also exactly what an attacker
 harvesting credentials looks like.
 
-The response is deliberately **log-only and non-destructive**. This is a
-detection proof of concept. It never blocks, kills, deletes, or interferes.
+The response is deliberately **log-only and non-destructive by default**. This
+is a detection proof of concept: it never blocks, kills, or deletes. One
+opt-in exception exists — `--throttle`, which reversibly slows an unrecognised
+program that opens a rare memory interface (section 7.4). It is off unless
+explicitly requested, so the default behaviour matches the original principle
+exactly.
 
 ---
 
@@ -82,7 +86,7 @@ So rather than guessing who might be an acquirer, **watch the interfaces**. It
 does not matter what the program is called, because it cannot get the data any
 other way.
 
-> This concept has a hole in it, which is section 8. It is true *for programs
+> This concept has a hole in it, which is section 9. It is true *for programs
 > running in user space*. Code running inside the kernel is already past the
 > interfaces.
 
@@ -241,7 +245,142 @@ because plain `ps` reads it for every process on the machine.
 
 ---
 
-## 7. How it watches — the technology
+## 7. The rare-door allowlist, and the throttle
+
+Added after the original design, in response to a gap the testing exposed:
+the completeness rule can only speak once most of the damage is done.
+
+### 7.1 Why three interfaces can have an allowlist and the others cannot
+
+Two of the three categories are busy. Dozens of legitimate programs read
+`/proc` and the network tables; a list of everything permitted to would be
+endless and instantly stale.
+
+But `/dev/mem`, `/dev/crash` and `/proc/kcore` are different in kind. On a
+normal system **essentially nothing opens them at all.** They are fire exits:
+always present, almost never used.
+
+That rarity makes a question viable here that is hopeless elsewhere — *do I
+recognise this program?* So the allowlist covers **only those three**, and the
+process and network categories keep the completeness logic unchanged.
+
+### 7.2 Identity is the executable, not the name
+
+A program's name proves nothing: `comm` is 15 characters and freely set, and
+the command line is whatever the process claims. Both are attacker-controlled.
+
+So the tool asks the kernel which file is actually executing —
+`/proc/<pid>/exe`, which the process cannot forge — and takes the SHA256 of
+its contents.
+
+**Both the path and the hash must match**, because each alone is defeated:
+
+| Checking only | Defeated by |
+|---|---|
+| the hash | copying the trusted binary somewhere else and running it there |
+| the path | overwriting the file at that path with something else |
+
+Unidentifiable executables **fail closed**. A program that cannot be
+identified while opening `/dev/mem` is more suspicious than a merely
+unrecognised one, not less.
+
+### 7.3 Two tiers
+
+|  | **Early warning** (new) | **Alert** (original, unchanged) |
+|---|---|---|
+| Fires on | an unrecognised program *opening* a rare door | completeness thresholds crossed |
+| Bytes taken so far | possibly none | measured, substantial |
+| Latency | ~0.08 ms after the open | after the evidence accumulates |
+| Response available | log, optionally throttle | log |
+| False-positive source | an unrecognised but legitimate tool | the `needrestart` case |
+
+The original 80%/70% correlation rule is **untouched**. The early tier sits in
+front of it. Setting `flag_unallowlisted_rare_door: false` restores the
+previous behaviour exactly. Being on the allowlist exempts a program from the
+early flag only — it is still measured against completeness like anything else.
+
+### 7.4 The throttle, and the three mechanisms that do not work
+
+The intent was to *slow down* an unrecognised actor, not block it. Most of the
+obvious routes turn out to be unavailable, and establishing that is itself a
+result worth reporting.
+
+**BPF-LSM: present, compiled in, and silently inert.** `CONFIG_BPF_LSM=y`, but
+`bpf` is absent from the active LSM stack
+(`lockdown,capability,landlock,yama,apparmor,ima,evm`). A program that denies
+*every* file open for a test binary was loaded and attached with no error
+reported — and the binary ran perfectly normally:
+
+```
+program loaded and attached.
+  canary exit code : 0
+  canary stdout    : 'ip-172-31-11-75'
+```
+
+**It attaches successfully and is never consulted.** Building on that without
+testing enforcement would have produced a control that appears to work and does
+nothing. Enabling it requires a kernel boot parameter and a reboot.
+
+**In-kernel delay is impossible on any kernel.** eBPF has no sleep or delay
+helper, because programs must terminate promptly — that is the verifier's core
+guarantee, not a configuration option. This is not a limitation of this kernel;
+it is the design of eBPF.
+
+**Truncating the returned byte count is unavailable.** `bpf_override_return`
+only works on functions explicitly marked error-injectable, and the native
+64-bit read entry points are not among them (only 32-bit compatibility
+variants appear in the kernel's list).
+
+**Periodic `-EAGAIN` would not behave as backpressure.** `EAGAIN` on a blocking
+read of a regular file is not something tools expect; `dd` and AVML treat it as
+an I/O error and abort. That is intermittent failure, not slowdown.
+
+### 7.5 What does work: a CPU quota
+
+Memory dumping is a `memcpy` out of kernel memory — CPU-bound, not disk-bound.
+So a cgroup v2 CPU quota throttles it directly. Two measurements made the
+approach viable:
+
+```
+open() -> userspace holding the event   0.08 ms median, 0.56 ms worst
+a full memory dump                      ~390 ms
+```
+
+The reaction lands 0.02% into the dump, so a userspace response — which is far
+easier to reason about and to undo than anything in the kernel — is
+comfortably in time.
+
+**Order of operations: throttle first, verify second.** Hashing an executable
+takes milliseconds; reacting takes a fraction of one. Verifying first would let
+an unrecognised actor run at full speed for the duration of the check. So the
+actor is capped the moment the door opens, identified, and released
+immediately if allowlisted. A recognised tool loses a few milliseconds.
+
+**It is off unless `--throttle` is passed.** The project's stated principle is
+that it observes and does not interfere. A throttle interferes — gently and
+reversibly, but it interferes — so the default behaviour is unchanged and the
+banner states which mode is active.
+
+**It is not containment.** The actor is root: they can read
+`/proc/self/cgroup`, find the quota and move out of it. The honest claim is
+that it raises the cost and buys time to observe.
+
+Safety rails: refuses PID 1, kernel threads and the tool itself; expires
+automatically; releases everything on exit.
+
+### 7.6 Plain-language display
+
+`--plain` answers four questions — who, what, why, how sure — for someone
+reading over your shoulder who does not know the tool's internals. The origin
+("a remote SSH login", "a scheduled job") is derived from the same process
+family tree that attributes evidence.
+
+**The JSONL log format is unchanged.** This is a view, not a replacement; the
+log remains the evidence trail. A unit test fails if jargon such as "breadth",
+"coverage" or "lineage" leaks into the plain view.
+
+
+## 8. How it watches — the technology
 
 **eBPF**, via the `bcc` toolkit: small, kernel-verified programs that run
 inside the operating system kernel.
@@ -268,7 +407,7 @@ that is not something to hide.
 
 ---
 
-## 8. What was actually tested, and what happened
+## 9. What was actually tested, and what happened
 
 All on a live Ubuntu EC2 instance, ~2 GiB RAM, kernel 6.17.0-1017-aws.
 
@@ -343,8 +482,46 @@ loaded from /home/ubuntu/LiME/src/lime-*.ko, not /lib/modules/
 
 And LiME's own source uses `kernel_write` and `kernel_sendmsg` to emit the
 dump — both of which are observable kernel functions. **The gap is closable**
-(see section 10, item 3); the original assessment that it was structurally
+(see section 11, item 3); the original assessment that it was structurally
 impossible was wrong.
+
+### AVML again, against the rare-door allowlist — CAUGHT EARLIER
+
+With the allowlist empty, under **default settings**:
+
+```
+[EARLY WARNING] Something is reading this computer's memory
+  Who:  program "avml" (PID 123209)
+     running: /home/ubuntu/avml-test/avml
+     started from an interactive shell session
+  What: opened /proc/kcore, the direct window onto the computer's memory
+  Why flagged: almost nothing on a normal computer opens this, and this
+               program is not on the approved list
+  Confidence:  high  (an early warning -- it may not have taken much yet)
+```
+
+This fired on the **open**, before AVML had read a single byte — and under the
+default 2-of-3 rule, which previously missed AVML entirely.
+
+Adding AVML to the allowlist (`volatile-tripwire --hash ./avml`) and repeating
+it produced **zero early warnings**, while leaving it fully subject to the
+completeness rule.
+
+### The throttle, against real AVML
+
+```
+baseline:            9.19 seconds
+with --throttle:    33.77 seconds        (3.7x slower)
+```
+
+Afterwards the throttle cgroup was **removed cleanly** with nothing left
+capped.
+
+Note the gap between this and the 24x measured on a synthetic pure-read loop.
+The difference is honest and instructive: AVML also writes a 2 GB file to
+disk, and a CPU quota does nothing about I/O. **You can only throttle the part
+that is CPU-bound**, so the effect against a real tool is smaller than a
+microbenchmark suggests.
 
 ### The key tension these tests expose
 
@@ -355,16 +532,16 @@ impossible was wrong.
 
 Neither setting is right. They fail in opposite directions. This is not
 fixable by adjusting a number — it requires treating the categories as having
-different evidential weight (section 10, item 1).
+different evidential weight (section 11, item 1).
 
 ---
 
-## 9. Known limitations
+## 10. Known limitations
 
 State these plainly; a tripwire whose gaps are unknown is worse than none.
 
 1. **Kernel-module acquisition is not detected** (LiME). Structural, and the
-   central assumption's blind spot. Closable — see section 10.
+   central assumption's blind spot. Closable — see section 11.
 2. **Slow acquisition evades it.** Judgement is over a 60-second window; 10%
    every ten minutes never accumulates.
 3. **Deep-inspecting legitimate software causes false positives.** Demonstrated
@@ -382,17 +559,35 @@ State these plainly; a tripwire whose gaps are unknown is worse than none.
    open on the system. Clarity was prioritised over speed, by design.
 10. **kcore extent derivation is x86-64 oriented**, and degrades loudly rather
     than silently elsewhere.
+11. **The throttle is not containment.** The actor is root and can move out of
+    the CPU quota in one command. It raises cost and buys observation time; it
+    does not stop anyone.
+12. **The throttle is weakest where the work is I/O-bound.** Measured 3.7x
+    against AVML, which spends much of its time writing to disk, versus 24x
+    against pure memory reading.
+13. **If the tool dies while a process is throttled**, that process stays
+    capped until the quota is removed or it exits. Mitigated by automatic
+    expiry and release-on-exit; it is the main operational reason the feature
+    is off by default.
+14. **The allowlist needs maintaining.** Every legitimate update to an
+    allowlisted binary changes its hash and must be re-added, or it starts
+    producing early warnings.
 
 ---
 
-## 10. Proposed enhancements — NOT BUILT
+## 11. Proposed enhancements — NOT BUILT
 
 Listed in the order they would be worth doing. None of this is implemented.
 
 **1. Split signals into strong and weak.** Whole-machine memory capture fires
-alone; everything else still needs two categories. Fixes both the AVML miss and
-the needrestart false positive simultaneously. Small, high confidence, provable
-against both real tools.
+alone; everything else still needs two categories. Small, high confidence,
+provable against both real tools.
+
+> *Partially overtaken by the rare-door allowlist (section 7).* AVML now
+> produces an **early warning** under default settings, so the practical miss
+> is addressed. But the *confirmed* tier still requires two categories, so a
+> recognised-but-malicious tool taking only memory would still be logged late.
+> Worth doing for that case.
 
 **2. Lower the memory threshold from 0.80.** AVML cleared it by 0.006.
 
@@ -430,7 +625,7 @@ longer window or a slow-moving cumulative total.
 
 ---
 
-## 11. Layout
+## 12. Layout
 
 ```
 volatile-tripwire/
@@ -442,10 +637,12 @@ volatile-tripwire/
 │   ├── intervals.py     merged byte-interval set — the coverage core
 │   ├── extents.py       /proc/iomem, kcore ELF parsing, /proc/<pid>/maps
 │   ├── lineage.py       actor attribution and identity caching
+│   ├── identity.py      executable identity (sha256 of /proc/<pid>/exe) + allowlist
+│   ├── throttle.py      cgroup v2 CPU quota; opt-in, reversible, time-limited
 │   ├── namespaces.py    per-category evidence and scoring rules
 │   ├── engine.py        sliding window, trigger logic, event records
 │   └── response.py      pluggable response hook + JSONL/stdout implementations
-├── tests/test_logic.py  55 tests of the pure logic, runnable anywhere
+├── tests/test_logic.py  77 tests of the pure logic, runnable anywhere
 ├── selftest.py/.sh      exercises each category to validate the plumbing
 ├── install.sh           installs to /opt, /usr/local/bin, systemd, logrotate
 └── packaging/           .deb builder, systemd unit, logrotate config
@@ -456,7 +653,7 @@ installation and operation.
 
 ---
 
-## 12. Glossary
+## 13. Glossary
 
 | Term | Meaning here |
 |---|---|
@@ -471,3 +668,9 @@ installation and operation.
 | **eBPF** | Kernel-verified programs run inside the kernel to observe system behaviour |
 | **LKM** | Loadable kernel module — code loaded into the kernel itself |
 | **Tainted** | A kernel flag recording that unvouched-for code was loaded |
+| **Rare door** | One of the three whole-machine memory interfaces: `/dev/mem`, `/dev/crash`, `/proc/kcore`. Named for how seldom anything legitimate opens them |
+| **Allowlist** | Programs permitted to open a rare door, identified by path **and** SHA256 of the executable |
+| **Early tier** | A warning raised when an unrecognised program opens a rare door, before any completeness threshold is reached |
+| **Confirmed tier** | The original alert, raised when the coverage/breadth thresholds are crossed |
+| **Throttle** | An opt-in cgroup CPU quota that reversibly slows an unrecognised actor |
+| **BPF-LSM** | A kernel facility for making security decisions in eBPF. Compiled in on the test machine but not active, so its programs attach and are never called |

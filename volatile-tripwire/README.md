@@ -29,6 +29,9 @@ sudo jq . /var/log/volatile-tripwire.log # raw JSONL
 - [Running it](#running-it)
 - [Reading the log](#reading-the-log)
 - [Configuration](#configuration)
+- [The rare-door allowlist](#the-rare-door-allowlist)
+- [The throttle (opt-in)](#the-throttle-opt-in)
+- [Plain-language output](#plain-language-output)
 - [Self-test](#self-test)
 - [Unit tests](#unit-tests)
 - [How it works](#how-it-works)
@@ -251,6 +254,9 @@ Leave it running; `ctrl-c` to stop.
 | `--show-extents` | Print computed memory extents and exit (no eBPF) |
 | `--show-config` | Print effective config with rationale and exit |
 | `--verbose` | Dump BPF compiler output on a load failure |
+| `--plain` | Show detections in plain language instead of the technical view (display only — the logfile is unchanged) |
+| `--throttle` | Also slow down an unrecognised program that opens a rare memory door. **Off by default** — the one feature that interferes rather than only observing |
+| `--hash BINARY` | Print a ready-to-paste allowlist entry for a binary and exit |
 | `--version` | Print the version and exit |
 
 **`--foreground` does not mean "do not daemonize"** — the tool never
@@ -356,6 +362,143 @@ leave you running on a default you believe you changed. Keys beginning with
 | `logfile` | `/var/log/volatile-tripwire.log` | |
 | `max_journal_records` | `20000` | Cap on retained coverage records per (lineage, target). Sequential readers coalesce to a handful. On overflow the **oldest** are dropped, which can only ever *under*-report coverage. |
 | `lineage_idle_gc_seconds` | `300.0` | Forget quiet lineages, bounding memory on a long-running sensor. |
+| `rare_door_allowlist` | `[]` | Programs permitted to open `/dev/mem`, `/dev/crash` or `/proc/kcore`, as `{path, sha256}`. These three only — an allowlist for `/proc` or the network tables would be endless. |
+| `flag_unallowlisted_rare_door` | `true` | Whether opening a rare door without being allowlisted is itself suspicious, regardless of how much was read. Justified because essentially nothing legitimate opens these three. |
+| `throttle_cpu_percent` | `5.0` | CPU cap applied to an unrecognised actor. Only used with `--throttle`. |
+| `throttle_duration_seconds` | `30.0` | How long a throttle lasts before automatic release, so a mistake self-corrects. |
+
+---
+
+## The rare-door allowlist
+
+Three of the watched interfaces are different in kind from the rest:
+
+```
+/dev/mem      /dev/crash      /proc/kcore
+```
+
+On a normal system **essentially nothing opens these.** They are fire exits —
+always present, almost never used. That rarity makes a question viable here
+that would be hopeless for `/proc` or the network tables, where dozens of
+legitimate tools are active: *do I recognise this program?*
+
+So for these three only, the tool can hold an allowlist. Anything opening one
+of them that is not on it is flagged **immediately, at the moment of opening**,
+before a single byte has been read — well ahead of the 80% completeness rule.
+
+```bash
+sudo volatile-tripwire --hash /usr/bin/some-tool
+```
+
+That prints an entry to paste into `rare_door_allowlist` in your config:
+
+```json
+{
+  "path": "/usr/bin/some-tool",
+  "sha256": "a97c50d34f912a5ada...",
+  "comment": "added 2026-09-16"
+}
+```
+
+**Both the path and the hash must match**, because each alone is defeated:
+
+| Checking only | Defeated by |
+|---|---|
+| the hash | copying the trusted binary elsewhere and running it from there |
+| the path | overwriting the file at that path with something else |
+
+Identity comes from `/proc/<pid>/exe` — the kernel's own record of which file
+is executing, which the process cannot forge. Not the process name, not the
+command line; both are attacker-controlled.
+
+An executable that cannot be identified **fails closed**: something
+unidentifiable opening `/dev/mem` is more suspicious, not less.
+
+Being allowlisted exempts a program from this early flag **only**. It is still
+measured against the completeness rule like anything else.
+
+To disable the whole mechanism, set `flag_unallowlisted_rare_door: false` — the
+tool then behaves exactly as it did before this feature existed.
+
+---
+
+## The throttle (opt-in)
+
+With `--throttle`, an unrecognised program that opens a rare door is capped to
+a small share of one CPU for 30 seconds. Measured against real AVML:
+
+```
+baseline:            9.19 seconds
+with --throttle:    33.77 seconds
+```
+
+**This is off unless you ask for it.** The tool's principle is that it observes
+and does not interfere; a throttle interferes, gently and reversibly, so it
+requires an explicit flag and the startup banner states which mode is active.
+
+### Why a CPU quota, and not something in the kernel
+
+The obvious approach — make the kernel delay or refuse the read — does not
+work, and finding that out is worth recording:
+
+- **eBPF cannot delay anything, on any kernel.** There is no sleep helper;
+  programs must terminate promptly. That is the verifier's core guarantee, not
+  a setting.
+- **Refusing the read needs BPF-LSM.** On Ubuntu's kernel `CONFIG_BPF_LSM=y`
+  but `bpf` is *not in the active LSM stack*, so LSM programs **load, attach,
+  report success, and are never called.** A silent no-op is worse than an
+  error. Enabling it needs a kernel boot parameter and a reboot.
+- **Truncating the byte count** needs `bpf_override_return`, which only works
+  on error-injectable functions. The native 64-bit read entry points are not.
+
+What does work is a cgroup v2 CPU quota, because memory dumping is a `memcpy`
+and therefore CPU-bound.
+
+### Throttle first, verify second
+
+Hashing an executable takes milliseconds; reacting to the open takes ~0.08 ms,
+against a dump that completes in ~390 ms. Verifying first would let an
+unrecognised actor run at full speed during the check. So the actor is capped
+at once, identified, and released immediately if allowlisted — a recognised
+tool loses a few milliseconds.
+
+### What it is not
+
+**Not containment.** The actor is root: they can read `/proc/self/cgroup`, find
+the quota, and move out of it. The honest claim is that it raises the cost and
+buys time to observe.
+
+It is also weakest where the work is I/O-bound — 3.7× against AVML, which
+spends much of its time writing to disk, versus 24× against pure memory
+reading. You can only throttle the part that is CPU-bound.
+
+Safety rails: refuses PID 1, kernel threads and the tool itself; expires
+automatically; releases everything on exit.
+
+---
+
+## Plain-language output
+
+```bash
+sudo volatile-tripwire --foreground --plain
+sudo volatile-tripwire --tail --plain
+```
+
+```
+[EARLY WARNING] Something is reading this computer's memory
+  When: 2026-09-16T10:19:01Z
+  Who:  program "avml" (PID 123209)
+     running: /home/ubuntu/avml-test/avml
+     started from an interactive shell session
+  What: opened /proc/kcore, the direct window onto the computer's memory
+  Why flagged: almost nothing on a normal computer opens this, and this
+               program is not on the approved list
+  Confidence:  high  (an early warning -- it may not have taken much yet)
+  Action taken: none -- recorded only
+```
+
+**The logfile format is unchanged.** This is purely a display mode; the JSONL
+log remains the evidence trail.
 
 ---
 
@@ -626,6 +769,14 @@ not know is worse than no tripwire.
     `write` and `open` on the system. Correctness and readability were
     prioritised over speed, per the PoC brief.
 
+12. **The throttle is not containment**, is weakest against I/O-bound work,
+    and leaves a process capped if the tool dies mid-throttle (mitigated by
+    automatic expiry and release-on-exit). This is why it is off by default.
+
+13. **The allowlist needs maintaining.** Updating an allowlisted binary
+    changes its hash, and it will start producing early warnings until the
+    entry is refreshed.
+
 ---
 
 ## Uninstall
@@ -653,6 +804,8 @@ volatile-tripwire/
 │   ├── intervals.py         merged byte-interval set (the coverage core)
 │   ├── extents.py           /proc/iomem, kcore ELF phdrs, /proc/<pid>/maps
 │   ├── lineage.py           lineage seeding and the root-identity cache
+│   ├── identity.py          executable identity + rare-door allowlist
+│   ├── throttle.py          opt-in cgroup CPU quota, reversible
 │   ├── namespaces.py        per-namespace evidence and scoring rules
 │   ├── engine.py            sliding window, trigger logic, event records
 │   └── response.py          ResponseHook interface + JSONL/stdout hooks
