@@ -32,7 +32,9 @@ from tripwire import config as config_mod          # noqa: E402
 from tripwire import response as response_mod      # noqa: E402
 from tripwire.engine import Engine                 # noqa: E402
 from tripwire.extents import MemoryExtents, human  # noqa: E402
+from tripwire.identity import Allowlist, IdentityResolver  # noqa: E402
 from tripwire.lineage import seed_bpf_map          # noqa: E402
+from tripwire.throttle import CpuThrottle, NullThrottle, ThrottleUnavailable  # noqa: E402
 
 BPF_SOURCE = os.path.join(HERE, "bpf", "probes.c")
 
@@ -239,7 +241,8 @@ def attach_setsid(bpf):
 # Startup banner
 # ---------------------------------------------------------------------------
 
-def banner(cfg, extents, args, setsid_sym, seeded, dropped):
+def banner(cfg, extents, args, setsid_sym, seeded, dropped,
+           allowlist=None, throttle=None, throttle_error=None):
     line = "=" * 72
     out = [line, "  volatile-tripwire -- live volatile acquisition detector", line]
 
@@ -280,6 +283,34 @@ def banner(cfg, extents, args, setsid_sym, seeded, dropped):
     )
     out.append("      network        : >= %d /proc/net tables, OR any sock_diag dump"
                % cfg.network_tables_threshold)
+    out.append("")
+
+    out.append("  rare memory doors (/dev/mem, /dev/crash, /proc/kcore)")
+    if not cfg.flag_unallowlisted_rare_door:
+        out.append("      early flag     : DISABLED by config")
+    elif allowlist is not None and len(allowlist):
+        out.append("      allowlist      : %d program(s); anything else opening"
+                   % len(allowlist))
+        out.append("                       one of these is flagged at once")
+        for entry in allowlist.entries[:6]:
+            pinned = (entry["sha256"][:12] + "...") if entry["sha256"] else "NOT PINNED"
+            out.append("                       %-44s %s" % (entry["path"], pinned))
+        if allowlist.unpinned:
+            out.append("      *** %d entry/entries have no sha256 -- a binary at that"
+                       % len(allowlist.unpinned))
+            out.append("      *** path will be trusted whatever its contents")
+    else:
+        out.append("      allowlist      : EMPTY -- every program opening one of")
+        out.append("                       these is flagged. Use --hash to add one.")
+    if throttle is not None and getattr(throttle, "enabled", False):
+        out.append("      throttle       : ARMED -- unrecognised actors capped at")
+        out.append("                       %.1f%% CPU for %.0fs (reversible)"
+                   % (cfg.throttle_cpu_percent, cfg.throttle_duration_seconds))
+    elif throttle_error:
+        out.append("      throttle       : REQUESTED BUT UNAVAILABLE")
+        out.append("                       %s" % throttle_error)
+    else:
+        out.append("      throttle       : off (log only). Enable with --throttle.")
     out.append("")
 
     out.append("  attribution")
@@ -406,6 +437,18 @@ def parse_args(argv=None):
                    help="print the effective config with rationale and exit")
     p.add_argument("--verbose", action="store_true",
                    help="dump the generated BPF C on a compile failure")
+    p.add_argument("--plain", action="store_true",
+                   help="show detections in plain language instead of the "
+                        "technical view (display only -- the logfile format "
+                        "is unchanged)")
+    p.add_argument("--throttle", action="store_true",
+                   help="ALSO slow down an unrecognised program that opens "
+                        "/dev/mem, /dev/crash or /proc/kcore. Off by default: "
+                        "this is the one feature that interferes with the "
+                        "system rather than only observing it.")
+    p.add_argument("--hash", metavar="BINARY",
+                   help="print a ready-to-paste allowlist entry for a binary "
+                        "and exit")
     p.add_argument("--version", action="version",
                    version="volatile-tripwire %s" % __version__)
     return p.parse_args(argv)
@@ -425,6 +468,55 @@ def build_config(args):
         die("config: %s" % exc)
 
 
+def do_hash(path):
+    """Print an allowlist entry for a binary.
+
+    Hashing the file at a path is the right thing HERE (you are vouching for
+    a file you have inspected), even though at detection time the tool hashes
+    /proc/<pid>/exe instead -- the kernel's own view of what is running, which
+    the process cannot forge.
+    """
+    import hashlib
+    import json as _json
+
+    real = os.path.realpath(path)
+    if not os.path.isfile(real):
+        die("not a file: %s" % path)
+    h = hashlib.sha256()
+    with open(real, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    entry = {"path": real, "sha256": h.hexdigest(),
+             "comment": "added %s" % time.strftime("%Y-%m-%d")}
+    print("Add this to \"rare_door_allowlist\" in your config file:\n")
+    print(_json.dumps(entry, indent=2))
+    if real != os.path.realpath(path):
+        print("\nnote: %s resolves to %s" % (path, real))
+    print("\nVouch for a binary only after you have satisfied yourself what it")
+    print("is. An allowlist entry exempts it from the early rare-door flag.")
+    return 0
+
+
+def build_allowlist(cfg):
+    try:
+        allowlist = Allowlist(cfg.rare_door_allowlist)
+    except (ValueError, TypeError) as exc:
+        die("rare_door_allowlist: %s" % exc)
+    return allowlist
+
+
+def build_throttle(cfg, args):
+    if not args.throttle:
+        return NullThrottle(), None
+    try:
+        return CpuThrottle(cpu_percent=cfg.throttle_cpu_percent,
+                           duration_seconds=cfg.throttle_duration_seconds), None
+    except ThrottleUnavailable as exc:
+        # Not fatal: detection is the point, throttling is a bonus. But say so
+        # loudly rather than letting the operator believe it is armed.
+        return NullThrottle(), str(exc)
+
+
 def main(argv=None):
     args = parse_args(argv)
     cfg = build_config(args)
@@ -438,8 +530,11 @@ def main(argv=None):
             print("      %s" % config_mod.RATIONALE[key])
         return 0
 
+    if args.hash:
+        return do_hash(args.hash)
+
     if args.tail:
-        print(response_mod.tail(cfg.logfile))
+        print(response_mod.tail(cfg.logfile, plain=args.plain))
         return 0
 
     require_root()
@@ -464,25 +559,33 @@ def main(argv=None):
 
     hooks = [response_mod.JsonlLogHook(cfg.logfile)]
     if args.foreground:
-        hooks.append(response_mod.StdoutHook())
+        hooks.append(response_mod.StdoutHook(plain=args.plain))
     hook = response_mod.MultiHook(hooks)
 
-    engine = Engine(cfg, extents, hook)
+    allowlist = build_allowlist(cfg)
+    throttle, throttle_error = build_throttle(cfg, args)
+    engine = Engine(cfg, extents, hook, allowlist=allowlist, throttle=throttle,
+                    identity=IdentityResolver())
 
     bpf, dropped = load_bpf(BPF, verbose=args.verbose)
     setsid_sym = attach_setsid(bpf)
     seeded = seed_bpf_map(bpf["lineage"], skip_pid=os.getpid())
 
-    print(banner(cfg, extents, args, setsid_sym, seeded, dropped))
+    print(banner(cfg, extents, args, setsid_sym, seeded, dropped,
+                 allowlist, throttle, throttle_error))
     sys.stdout.flush()
 
     runner = Runner(engine, args)
     try:
         lost = runner.run(bpf)
     finally:
+        # Release any throttle BEFORE anything else. A process left capped
+        # because the tool exited is the main operational risk here.
+        throttle.close()
         hook.close()
 
-    print("\nstopped. %d event record(s) written to %s" % (engine.fire_count, cfg.logfile))
+    print("\nstopped. %d alert(s) and %d early warning(s) written to %s"
+          % (engine.fire_count, engine.early_count, cfg.logfile))
     if lost:
         # Honest reporting: dropped samples mean coverage was UNDER-counted,
         # so a miss is possible. Never silently swallow this.

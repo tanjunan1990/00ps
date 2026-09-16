@@ -18,6 +18,14 @@ DEFAULTS = {
     "logfile": "/var/log/volatile-tripwire.log",
     "max_journal_records": 20000,
     "lineage_idle_gc_seconds": 300.0,
+
+    # --- rare-door allowlist (the three whole-machine memory interfaces) ---
+    "rare_door_allowlist": [],
+    "flag_unallowlisted_rare_door": True,
+
+    # --- throttle response tier (OFF unless --throttle is also given) ------
+    "throttle_cpu_percent": 5.0,
+    "throttle_duration_seconds": 30.0,
 }
 
 RATIONALE = {
@@ -67,6 +75,26 @@ RATIONALE = {
     "lineage_idle_gc_seconds":
         "Lineages with no evidence for this long are forgotten, bounding "
         "memory on a long-running sensor.",
+    "rare_door_allowlist":
+        "Programs permitted to open /dev/mem, /dev/crash or /proc/kcore, as "
+        "{path, sha256} entries. BOTH must match: hash alone would accept a "
+        "trusted binary copied anywhere, path alone would be defeated by "
+        "overwriting the file. Applies to these three interfaces ONLY -- an "
+        "allowlist for /proc or the network tables would be endless, and the "
+        "completeness rule already handles those correctly.",
+    "flag_unallowlisted_rare_door":
+        "Whether opening a rare door without being on the allowlist is itself "
+        "suspicious, regardless of how much has been read. Justified because "
+        "on a normal system essentially nothing opens these three interfaces "
+        "at all, so the open is the anomaly. Set false to rely purely on the "
+        "completeness thresholds.",
+    "throttle_cpu_percent":
+        "CPU quota applied to an unrecognised actor on a rare door. 5% "
+        "measured as a ~24x slowdown on memory dumping, which is CPU-bound. "
+        "Only used when --throttle is passed.",
+    "throttle_duration_seconds":
+        "How long a throttle lasts before automatic release. Bounded so a "
+        "mistake self-corrects rather than needing intervention.",
 }
 
 _FLOAT_KEYS = {
@@ -76,6 +104,8 @@ _FLOAT_KEYS = {
     "process_breadth_threshold",
     "refire_cooldown_seconds",
     "lineage_idle_gc_seconds",
+    "throttle_cpu_percent",
+    "throttle_duration_seconds",
 }
 _INT_KEYS = {
     "process_deep_pids_threshold",
@@ -98,7 +128,10 @@ class Config(object):
         width = max(len(k) for k in self._values)
         out = []
         for key in sorted(self._values):
-            out.append("  %-*s  %s" % (width, key, self._values[key]))
+            value = self._values[key]
+            if key == "rare_door_allowlist":
+                value = "%d entr%s" % (len(value), "y" if len(value) == 1 else "ies")
+            out.append("  %-*s  %s" % (width, key, value))
         return "\n".join(out)
 
 
@@ -157,3 +190,9 @@ def _validate(v):
         raise ValueError("network_tables_threshold must be >= 1")
     if not 1 <= v["trigger_namespaces_required"] <= 3:
         raise ValueError("trigger_namespaces_required must be 1, 2 or 3")
+    if not 0 < v["throttle_cpu_percent"] <= 100:
+        raise ValueError("throttle_cpu_percent must be in (0, 100]")
+    if v["throttle_duration_seconds"] <= 0:
+        raise ValueError("throttle_duration_seconds must be > 0")
+    if not isinstance(v["rare_door_allowlist"], list):
+        raise ValueError("rare_door_allowlist must be a list of objects")

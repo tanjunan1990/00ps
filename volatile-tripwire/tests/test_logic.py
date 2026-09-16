@@ -506,6 +506,286 @@ class TestEngineTrigger(unittest.TestCase):
         self.assertIn("memory", text)
 
 
+class FakeIdentity(object):
+    """Stands in for reading and hashing /proc/<pid>/exe."""
+
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def resolve(self, pid):
+        from tripwire.identity import ExecIdentity
+        spec = self.mapping.get(pid)
+        if spec is None:
+            return ExecIdentity(pid, error="no such process")
+        return ExecIdentity(pid, path=spec[0], sha256=spec[1], size=100)
+
+
+class RecordingThrottle(object):
+    enabled = True
+
+    def __init__(self):
+        self.applied, self.released = [], []
+
+    def apply(self, pid, now=None):
+        self.applied.append(pid)
+        return True, "throttled"
+
+    def release(self, pid):
+        self.released.append(pid)
+        return True, "released"
+
+    def expire(self, now=None):
+        return []
+
+    def release_all(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class TestAllowlist(unittest.TestCase):
+    """Identity is the executable's contents, not its name."""
+
+    GOOD = "a" * 64
+    OTHER = "b" * 64
+
+    def _list(self, **kw):
+        from tripwire.identity import Allowlist
+        return Allowlist([dict(path="/usr/bin/trusted", sha256=self.GOOD, **kw)])
+
+    def _ident(self, path, digest):
+        from tripwire.identity import ExecIdentity
+        return ExecIdentity(1, path=path, sha256=digest)
+
+    def test_path_and_hash_match(self):
+        ok, _ = self._list().check(self._ident("/usr/bin/trusted", self.GOOD))
+        self.assertTrue(ok)
+
+    def test_right_path_wrong_contents_is_refused(self):
+        """The attack a path-only allowlist cannot survive: overwrite the file."""
+        ok, why = self._list().check(self._ident("/usr/bin/trusted", self.OTHER))
+        self.assertFalse(ok)
+        self.assertIn("CONTENTS DO NOT MATCH", why)
+
+    def test_right_contents_wrong_path_is_refused(self):
+        """A trusted binary copied to /tmp is not the trusted binary."""
+        ok, _ = self._list().check(self._ident("/tmp/trusted", self.GOOD))
+        self.assertFalse(ok)
+
+    def test_unknown_binary_refused(self):
+        ok, why = self._list().check(self._ident("/usr/bin/other", self.OTHER))
+        self.assertFalse(ok)
+        self.assertIn("not on the allowlist", why)
+
+    def test_unidentifiable_fails_closed(self):
+        """A program we cannot identify is MORE suspicious, not less."""
+        from tripwire.identity import ExecIdentity
+        ok, why = self._list().check(ExecIdentity(1, error="process exited"))
+        self.assertFalse(ok)
+        self.assertIn("could not identify", why)
+
+    def test_unpinned_entry_is_recorded_as_such(self):
+        from tripwire.identity import Allowlist
+        al = Allowlist([{"path": "/usr/bin/trusted"}])
+        self.assertEqual(len(al.unpinned), 1)
+        ok, why = al.check(self._ident("/usr/bin/trusted", self.OTHER))
+        self.assertTrue(ok)
+        self.assertIn("not pinned", why)
+
+    def test_malformed_hash_rejected_at_load(self):
+        from tripwire.identity import Allowlist
+        with self.assertRaises(ValueError):
+            Allowlist([{"path": "/x", "sha256": "abc"}])
+        with self.assertRaises(ValueError):
+            Allowlist([{"sha256": self.GOOD}])
+
+
+class TestEarlyTier(unittest.TestCase):
+    """The rare-door check, which fires before any threshold is reached."""
+
+    GOOD = "a" * 64
+
+    def setUp(self):
+        from tripwire.engine import Engine
+        from tripwire.identity import Allowlist
+        from tripwire.response import ResponseHook
+
+        class Recorder(ResponseHook):
+            def __init__(self):
+                self.events = []
+
+            def fire(self, event):
+                self.events.append(event)
+
+        self.rec = Recorder()
+        self.Engine = Engine
+        self.Allowlist = Allowlist
+        self.throttle = RecordingThrottle()
+
+    def _engine(self, allow=None, ident=None, **over):
+        return self.Engine(
+            cfg(**over), FakeExtents(1000), self.rec, clock=lambda: 0.0,
+            pid_source=lambda: list(range(1, 201)),
+            allowlist=self.Allowlist(allow or []),
+            throttle=self.throttle,
+            identity=FakeIdentity(ident or {}),
+        )
+
+    def _open(self, eng, pid=501, bucket=B_KCORE, ts=1.0):
+        from tripwire.constants import EV_RARE_OPEN
+        return eng.handle_event(ts, EV_RARE_OPEN, 500, pid, "dumper", 0, bucket, 0, 0)
+
+    def test_unknown_program_fires_immediately(self):
+        eng = self._engine(ident={501: ("/tmp/grabber", "f" * 64)})
+        ev = self._open(eng)
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["tier"], "early")
+        self.assertEqual(ev["confidence"], "high")
+        self.assertEqual(ev["trigger"]["rule"], "unallowlisted_rare_door")
+        self.assertEqual(len(self.rec.events), 1)
+
+    def test_fires_with_zero_bytes_read(self):
+        """The whole point: no threshold has been crossed yet."""
+        eng = self._engine(ident={501: ("/tmp/grabber", "f" * 64)})
+        ev = self._open(eng)
+        self.assertNotIn("memory", ev.get("evidence", {}))
+        self.assertEqual(ev["trigger"]["namespaces"], [])
+
+    def test_allowlisted_program_does_not_fire(self):
+        eng = self._engine(allow=[{"path": "/usr/sbin/dumper", "sha256": self.GOOD}],
+                           ident={501: ("/usr/sbin/dumper", self.GOOD)})
+        self.assertIsNone(self._open(eng))
+        self.assertEqual(self.rec.events, [])
+
+    def test_allowlisted_program_is_released_from_throttle(self):
+        eng = self._engine(allow=[{"path": "/usr/sbin/dumper", "sha256": self.GOOD}],
+                           ident={501: ("/usr/sbin/dumper", self.GOOD)})
+        self._open(eng)
+        self.assertEqual(self.throttle.applied, [501], "throttle applies first")
+        self.assertEqual(self.throttle.released, [501], "and is undone on a match")
+
+    def test_unknown_program_stays_throttled(self):
+        eng = self._engine(ident={501: ("/tmp/grabber", "f" * 64)})
+        self._open(eng)
+        self.assertEqual(self.throttle.applied, [501])
+        self.assertEqual(self.throttle.released, [])
+
+    def test_repeated_opens_do_not_spam(self):
+        eng = self._engine(ident={501: ("/tmp/grabber", "f" * 64)})
+        for _ in range(25):
+            self._open(eng)
+        self.assertEqual(len(self.rec.events), 1)
+
+    def test_can_be_disabled(self):
+        eng = self._engine(ident={501: ("/tmp/grabber", "f" * 64)},
+                           flag_unallowlisted_rare_door=False)
+        self.assertIsNone(self._open(eng))
+        self.assertEqual(self.throttle.applied, [])
+
+    def test_allowlisted_still_subject_to_completeness_rule(self):
+        """Being recognised exempts you from the early flag, not from measurement."""
+        from tripwire.constants import EV_MEM_READ, EV_SOCK_DIAG
+        eng = self._engine(allow=[{"path": "/usr/sbin/dumper", "sha256": self.GOOD}],
+                           ident={501: ("/usr/sbin/dumper", self.GOOD)})
+        self._open(eng)
+        eng.handle_event(1.0, EV_MEM_READ, 500, 501, "dumper", 0, B_DEVMEM, 0, 1000)
+        eng.handle_event(1.0, EV_SOCK_DIAG, 500, 501, "dumper", 0, 1, 0, 0)
+        eng.tick(2.0)
+        confirmed = [e for e in self.rec.events if e["tier"] == "confirmed"]
+        self.assertEqual(len(confirmed), 1)
+
+    def test_confirmed_tier_confidence_reflects_evidence(self):
+        from tripwire.constants import EV_MEM_READ, EV_SOCK_DIAG
+        eng = self._engine()
+        eng.handle_event(1.0, EV_MEM_READ, 700, 701, "x", 0, B_DEVMEM, 0, 1000)
+        eng.handle_event(1.0, EV_SOCK_DIAG, 700, 701, "x", 0, 1, 0, 0)
+        eng.tick(2.0)
+        self.assertEqual(self.rec.events[-1]["confidence"], "high")
+
+        eng2 = self._engine(trigger_namespaces_required=1)
+        eng2.handle_event(1.0, EV_MEM_READ, 800, 801, "y", 0, B_DEVMEM, 0, 1000)
+        eng2.tick(2.0)
+        self.assertEqual(self.rec.events[-1]["confidence"], "medium")
+
+
+class TestPlainRendering(unittest.TestCase):
+    def _event(self, **over):
+        base = {
+            "timestamp": "2026-09-16T00:00:00Z",
+            "tier": "confirmed",
+            "confidence": "high",
+            "trigger": {"namespaces": ["memory", "process"], "required": 2},
+            "actor": {"leaf_pid": 4021, "leaf_comm": "avml",
+                      "root_comm": "sshd", "root_cmdline": "sshd: ubuntu@pts/0",
+                      "executable": {"exe_path": "/home/ubuntu/avml"}},
+            "evidence": {
+                "memory": {"targets": [{"target": "/proc/kcore", "coverage": 0.82,
+                                        "covered_bytes": 1 << 30,
+                                        "extent_bytes": 2 << 30}]},
+                "process": {"pids_touched": 133, "live_pids": 135,
+                            "deep_pids": 133,
+                            "sensitive_artifacts": ["environ", "maps"]},
+            },
+        }
+        base.update(over)
+        return base
+
+    def test_answers_the_four_questions(self):
+        from tripwire.response import render_plain
+        text = render_plain(self._event())
+        for expected in ("[ALERT]", "Who:", "What:", "Why flagged:", "Confidence:"):
+            self.assertIn(expected, text)
+
+    def test_uses_plain_words_not_jargon(self):
+        from tripwire.response import render_plain
+        text = render_plain(self._event()).lower()
+        self.assertIn("82%", text)
+        self.assertIn("remote ssh login", text)
+        for jargon in ("breadth", "lineage", "coverage", "namespace", "extent"):
+            self.assertNotIn(jargon, text)
+
+    def test_early_tier_is_labelled_differently(self):
+        from tripwire.response import render_plain
+        text = render_plain(self._event(
+            tier="early",
+            trigger={"rule": "unallowlisted_rare_door", "door": "/proc/kcore"},
+            evidence={"rare_door": {"door": "/proc/kcore", "allowlisted": False}},
+            response={"throttled": True, "detail": "capped at 5% CPU"},
+        ))
+        self.assertIn("[EARLY WARNING]", text)
+        self.assertIn("not on the approved list", text)
+        self.assertIn("slowed this program down", text)
+
+    def test_origin_descriptions(self):
+        from tripwire.response import _describe_origin
+        self.assertEqual(_describe_origin({"root_comm": "cron"}),
+                         "a scheduled job (cron)")
+        self.assertEqual(_describe_origin({"root_comm": "sudo"}),
+                         "a command run with sudo")
+        self.assertIn("console", _describe_origin({"root_comm": "login"}))
+        self.assertIn("unknown", _describe_origin({}))
+
+
+class TestThrottleSafety(unittest.TestCase):
+    """Things it must refuse to do, regardless of what fires."""
+
+    def test_refuses_dangerous_pids(self):
+        from tripwire.throttle import CpuThrottle
+        t = CpuThrottle.__new__(CpuThrottle)     # no cgroup setup needed
+        self.assertIsNotNone(t.unsafe_to_throttle(1))
+        self.assertIsNotNone(t.unsafe_to_throttle(2))
+        self.assertIsNotNone(t.unsafe_to_throttle(os.getpid()))
+
+    def test_null_throttle_does_nothing(self):
+        from tripwire.throttle import NullThrottle
+        n = NullThrottle()
+        ok, why = n.apply(1234)
+        self.assertFalse(ok)
+        self.assertIn("disabled", why)
+        self.assertEqual(n.active_pids, [])
+
+
 class TestNoSelfTestCoupling(unittest.TestCase):
     """The detector must contain no reference to the self-test, in any form.
 
@@ -525,6 +805,8 @@ class TestNoSelfTestCoupling(unittest.TestCase):
         os.path.join("tripwire", "lineage.py"),
         os.path.join("tripwire", "namespaces.py"),
         os.path.join("tripwire", "response.py"),
+        os.path.join("tripwire", "identity.py"),
+        os.path.join("tripwire", "throttle.py"),
     ]
 
     BANNED = ("selftest", "self-test", "self_test")

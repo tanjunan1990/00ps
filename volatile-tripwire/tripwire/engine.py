@@ -10,16 +10,22 @@ import time
 from .constants import (
     ALL_NAMESPACES,
     ARTIFACT_NAME,
+    BUCKET_NAME,
     EV_MEM_MMAP,
     EV_MEM_READ,
     EV_MODULE,
     EV_NET_TABLE,
     EV_PROC_META,
+    EV_RARE_OPEN,
     EV_SOCK_DIAG,
     NS_MEMORY,
     NS_NETWORK,
     NS_PROCESS,
+    TIER_CONFIRMED,
+    TIER_EARLY,
 )
+from .identity import Allowlist, IdentityResolver
+from .throttle import NullThrottle
 from collections import OrderedDict
 
 from .lineage import LineageCache, live_pids
@@ -56,6 +62,8 @@ class Lineage(object):
         # actively mislead -- the last thing to run is often the least
         # interesting. Bounded so a busy lineage cannot grow without limit.
         self.leaves = OrderedDict()
+        # Rare doors this actor opened, and whether it was recognised.
+        self.rare_doors = {}
 
     MAX_LEAVES = 256
 
@@ -84,16 +92,24 @@ class Lineage(object):
 
 
 class Engine(object):
-    def __init__(self, config, extents, hook, clock=time.time, pid_source=None):
+    def __init__(self, config, extents, hook, clock=time.time, pid_source=None,
+                 allowlist=None, throttle=None, identity=None):
         self.config = config
         self.extents = extents
         self.hook = hook
         self.clock = clock
         # Injectable so the trigger logic can be tested without a procfs.
         self.pid_source = pid_source or live_pids
+        self.allowlist = allowlist if allowlist is not None else Allowlist([])
+        self.throttle = throttle if throttle is not None else NullThrottle()
+        self.identity = identity if identity is not None else IdentityResolver()
         self.lineages = {}
         self.cache = LineageCache()
         self.fire_count = 0
+        self.early_count = 0
+        # Dedupe: one early check per (actor, leaf, door). A program that
+        # reopens /proc/kcore in a loop should not produce a record per open.
+        self._rare_checked = {}
         self._live_pid_count = max(len(self.pid_source()), 1)
 
     # -- ingest ---------------------------------------------------------------
@@ -123,6 +139,105 @@ class Engine(object):
             lin.network.record_sock_diag(ts, arg32)
         elif evt_type == EV_MODULE:
             lin.memory.record_module_load(ts, leaf_pid, leaf_comm)
+        elif evt_type == EV_RARE_OPEN:
+            # Handled inline rather than on the next tick. A full memory dump
+            # finishes in well under a second, so waiting for the 1s
+            # evaluation would mean responding after it was over.
+            return self._handle_rare_open(ts, lin, leaf_pid, leaf_comm, arg32)
+        return None
+
+    # -- early tier: the rare-door allowlist ----------------------------------
+
+    def _handle_rare_open(self, ts, lin, leaf_pid, leaf_comm, bucket):
+        """One of the three whole-machine memory doors was opened.
+
+        Order matters here. Identifying the caller means hashing its
+        executable, which takes milliseconds, while reacting to the open takes
+        a fraction of one. So the actor is throttled FIRST and released
+        immediately if it turns out to be recognised -- a legitimate tool
+        loses a few milliseconds, where checking first would let an
+        unrecognised one run at full speed for the whole check.
+        """
+        if not self.config.flag_unallowlisted_rare_door:
+            return None
+
+        key = (lin.root_pid, leaf_pid, bucket)
+        if key in self._rare_checked:
+            return None
+        self._rare_checked[key] = ts
+
+        door = BUCKET_NAME.get(bucket, "bucket%d" % bucket)
+
+        throttled, throttle_detail = self.throttle.apply(leaf_pid, now=ts)
+
+        identity = self.identity.resolve(leaf_pid)
+        allowed, reason = self.allowlist.check(identity)
+
+        if allowed:
+            if throttled:
+                released, release_detail = self.throttle.release(leaf_pid)
+                throttle_detail = "released immediately: " + (
+                    release_detail if released else throttle_detail)
+            # Recognised. No early record -- but it stays fully subject to the
+            # normal completeness rule, which is unchanged. Being on the
+            # allowlist exempts you from the early flag, not from being
+            # measured.
+            lin.rare_doors[door] = {"allowed": True, "reason": reason,
+                                    "identity": identity.as_dict()}
+            return None
+
+        lin.rare_doors[door] = {"allowed": False, "reason": reason,
+                                "identity": identity.as_dict()}
+        self.early_count += 1
+        event = self._build_early_event(lin, ts, door, leaf_pid, leaf_comm,
+                                        identity, reason,
+                                        throttled, throttle_detail)
+        self.hook.fire(event)
+        return event
+
+    def _build_early_event(self, lin, now, door, leaf_pid, leaf_comm,
+                           identity, reason, throttled, throttle_detail):
+        info = self.cache.describe(lin.root_pid)
+        return {
+            "timestamp": _iso_utc(now),
+            "epoch": round(now, 6),
+            "event": "volatile_acquisition_suspected",
+            "tier": TIER_EARLY,
+            # High confidence about the ANOMALY -- essentially nothing on a
+            # normal system opens these three interfaces -- but this says
+            # nothing yet about how much was taken. That is what the
+            # confirmed tier measures.
+            "confidence": "high",
+            "trigger": {
+                "rule": "unallowlisted_rare_door",
+                "door": door,
+                "namespaces": [],
+                "required": 0,
+                "window_seconds": self.config.window_seconds,
+                "reasons": [
+                    "%s opened %s and %s"
+                    % (identity.path or leaf_comm or "an unidentified program",
+                       door, reason)
+                ],
+            },
+            "actor": {
+                "root_pid": lin.root_pid,
+                "root_comm": info.get("comm"),
+                "root_cmdline": info.get("cmdline"),
+                "root_alive_at_first_sight": info.get("alive_at_first_sight"),
+                "leaf_pid": leaf_pid,
+                "leaf_comm": leaf_comm,
+                "leaves": _leaves(lin, now, self.config.window_seconds),
+                "executable": identity.as_dict(),
+            },
+            "evidence": {"rare_door": {"door": door, "allowlisted": False,
+                                       "reason": reason}},
+            "response": {
+                "throttled": bool(throttled),
+                "detail": throttle_detail,
+            },
+            "detector": {"version": 2, "thresholds": self.config.as_dict()},
+        }
 
     # -- evaluate -------------------------------------------------------------
 
@@ -130,6 +245,8 @@ class Engine(object):
         """Evaluate every lineage.  Returns the list of events fired."""
         now = self.clock() if now is None else now
         self._live_pid_count = max(len(self.pid_source()), 1)
+        # Throttles are time-limited so a mistake self-corrects.
+        self.throttle.expire(now)
         fired = []
 
         for root_pid, lin in list(self.lineages.items()):
@@ -177,11 +294,18 @@ class Engine(object):
         supp = lin.memory.supplementary(now, self.config.window_seconds)
         if supp:
             evidence["supplementary"] = supp
+        if lin.rare_doors:
+            evidence["rare_doors"] = lin.rare_doors
 
         return {
             "timestamp": _iso_utc(now),
             "epoch": round(now, 6),
             "event": "volatile_acquisition_detected",
+            "tier": TIER_CONFIRMED,
+            # Two independent categories crossing threshold is a much stronger
+            # statement than one; --sensitive deliberately accepts the weaker
+            # evidence, and the record says which you are looking at.
+            "confidence": "high" if len(hits) >= 2 else "medium",
             "trigger": {
                 "namespaces": hits,
                 "required": self.config.trigger_namespaces_required,
@@ -199,7 +323,7 @@ class Engine(object):
             },
             "evidence": evidence,
             "detector": {
-                "version": 1,
+                "version": 2,
                 "thresholds": self.config.as_dict(),
             },
         }

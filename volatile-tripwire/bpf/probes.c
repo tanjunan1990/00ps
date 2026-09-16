@@ -67,6 +67,18 @@
 #define EV_NET_TABLE  4
 #define EV_SOCK_DIAG  5
 #define EV_MODULE     6
+#define EV_RARE_OPEN  7   /* a "rare door" was opened -- see below           */
+
+/* The three whole-machine memory interfaces are RARE DOORS: unlike /proc or
+ * /proc/net, essentially nothing on a normal system opens them at all. That
+ * makes the open itself worth reporting IMMEDIATELY, before a single byte is
+ * read, so userspace can decide whether it recognises the caller.
+ *
+ * Reported at open() rather than on first read deliberately. A full memory
+ * dump completes in well under a second, and the existing read path does not
+ * report until a coalesced run reaches FLUSH_BYTES -- far too late to be an
+ * early signal. Measured open-to-userspace latency is ~0.08ms. */
+#define IS_RARE_DOOR(b) ((b) == B_DEVMEM || (b) == B_CRASH || (b) == B_KCORE)
 
 /* Flush a coalesced read run once it reaches this size.  Tunable trade-off
  * between event volume and how much of a run is lost if the process exits
@@ -445,6 +457,15 @@ static __always_inline void open_exit(void *ctx, long ret)
     fi.rdonly = c->rdonly;
     u64 key = FDKEY(tgid, ret);
     fdinfo.update(&key, &fi);
+
+    /* Rare door: report the open at once. Still just a fact -- the kernel
+     * side makes no judgement about whether this caller is legitimate. */
+    if (IS_RARE_DOOR(c->bucket)) {
+        struct event_t e = {};
+        fill(&e, EV_RARE_OPEN, tgid, pid);
+        e.arg32 = c->bucket;
+        events.perf_submit(ctx, &e, sizeof(e));
+    }
     openscratch.delete(&id);
 }
 

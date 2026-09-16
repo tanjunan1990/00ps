@@ -85,13 +85,20 @@ class JsonlLogHook(ResponseHook):
 
 
 class StdoutHook(ResponseHook):
-    """Echo a human rendering of each fire to the terminal (--foreground)."""
+    """Echo each fire to the terminal (--foreground).
 
-    def __init__(self, stream=None):
+    ``plain=True`` selects the non-technical rendering. This only changes what
+    is DISPLAYED -- the logfile format is untouched either way, because it is
+    the evidence trail and must stay stable and machine-readable.
+    """
+
+    def __init__(self, stream=None, plain=False):
         self._stream = stream or sys.stdout
+        self.plain = plain
 
     def fire(self, event):
-        self._stream.write(render_human(event) + "\n")
+        render = render_plain if self.plain else render_human
+        self._stream.write(render(event) + "\n")
         self._stream.flush()
 
 
@@ -132,10 +139,29 @@ def render_human(event):
     trig = event.get("trigger", {})
     ev = event.get("evidence", {})
 
+    early = event.get("tier") == "early"
     out = []
     out.append("=" * 72)
-    out.append("VOLATILE ACQUISITION DETECTED  %s" % event.get("timestamp", "?"))
+    out.append("%s  %s" % (
+        "EARLY WARNING: UNRECOGNISED PROGRAM ON A RARE MEMORY DOOR" if early
+        else "VOLATILE ACQUISITION DETECTED",
+        event.get("timestamp", "?")))
     out.append("=" * 72)
+    out.append("  tier / confidence : %s / %s"
+               % (event.get("tier", "?"), event.get("confidence", "?")))
+    rare = (event.get("evidence") or {}).get("rare_door")
+    if rare:
+        out.append("  door             : %s" % rare.get("door"))
+        out.append("  allowlist        : %s" % rare.get("reason"))
+    exe = (event.get("actor") or {}).get("executable")
+    if exe:
+        out.append("  executable       : %s" % (exe.get("exe_path") or "?"))
+        out.append("  sha256           : %s" % (exe.get("exe_sha256") or exe.get("error")))
+    resp = event.get("response") or {}
+    if resp:
+        out.append("  response         : %s" % (
+            ("THROTTLED -- " + str(resp.get("detail"))) if resp.get("throttled")
+            else "log only (%s)" % resp.get("detail")))
     out.append(
         "  namespaces hit : %s  (%d of %d required)"
         % (
@@ -230,7 +256,158 @@ def _render_namespace(ns, detail):
     return lines
 
 
-def tail(path, limit=None):
+# ---------------------------------------------------------------------------
+# Plain-language rendering
+#
+# Aimed at someone reading over your shoulder during a demo who does not know
+# the tool's internals. It answers four questions -- who, what, why, how sure
+# -- and nothing else. Every number it shows is also in the JSON record; this
+# is a view, not a summary that could drift from the evidence.
+# ---------------------------------------------------------------------------
+
+def _describe_origin(actor):
+    """Where did this come from, in words a person recognises?
+
+    Inferred from the lineage root, which is the session the work belongs to.
+    Deliberately conservative: an unrecognised shape is described plainly
+    rather than guessed at.
+    """
+    comm = (actor.get("root_comm") or "").lower()
+    cmdline = (actor.get("root_cmdline") or "").lower()
+
+    if "sshd" in comm or "sshd" in cmdline:
+        return "a remote SSH login"
+    if comm.startswith("cron") or "cron" in cmdline:
+        return "a scheduled job (cron)"
+    if comm in ("login", "getty", "agetty"):
+        return "someone logged in at the console"
+    if comm == "systemd" or cmdline.startswith("/lib/systemd"):
+        return "a background system service"
+    if comm == "sudo" or cmdline.startswith("sudo "):
+        return "a command run with sudo"
+    if comm in ("bash", "sh", "zsh", "dash", "-bash"):
+        return "an interactive shell session"
+    if comm:
+        return 'a session started by "%s"' % comm
+    return "an unknown session"
+
+
+def _plain_bytes(n):
+    for unit, size in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= size:
+            return "%.1f %s" % (n / float(size), unit)
+    return "%d bytes" % n
+
+
+def _plain_what(event):
+    """One line per thing the actor actually did."""
+    ev = event.get("evidence", {})
+    out = []
+
+    rare = ev.get("rare_door")
+    if rare:
+        out.append(
+            "opened %s, the direct window onto the computer's memory"
+            % rare.get("door")
+        )
+
+    mem = ev.get("memory")
+    if mem and mem.get("targets"):
+        top = mem["targets"][0]
+        out.append(
+            "read %d%% of the computer's memory (%s of %s) via %s"
+            % (round(top.get("coverage", 0) * 100),
+               _plain_bytes(top.get("covered_bytes", 0)),
+               _plain_bytes(top.get("extent_bytes", 0)),
+               top.get("target"))
+        )
+
+    proc = ev.get("process")
+    if proc:
+        line = ("looked up %d of the %d running programs"
+                % (proc.get("pids_touched", 0), proc.get("live_pids", 0)))
+        if proc.get("deep_pids"):
+            line += (", reading private details (%s) for %d of them"
+                     % (", ".join(proc.get("sensitive_artifacts", [])[:3]),
+                        proc["deep_pids"]))
+        out.append(line)
+
+    net = ev.get("network")
+    if net:
+        bits = []
+        if net.get("table_count"):
+            bits.append("listed %d kinds of network connection" % net["table_count"])
+        if net.get("sock_diag_dumps"):
+            bits.append("asked the system for a full connection dump")
+        if bits:
+            out.append(" and ".join(bits))
+
+    if ev.get("supplementary"):
+        out.append("loaded code into the operating system itself "
+                   "(note: that route can copy memory unseen)")
+    return out or ["activity that crossed a threshold -- see the full record"]
+
+
+def _plain_why(event):
+    trig = event.get("trigger", {})
+    if trig.get("rule") == "unallowlisted_rare_door":
+        return ("almost nothing on a normal computer opens this, and this "
+                "program is not on the approved list")
+    hits = trig.get("namespaces", [])
+    names = {"memory": "copied memory", "process": "swept the program list",
+             "network": "dumped network connections"}
+    parts = [names.get(h, h) for h in hits]
+    if len(parts) > 1:
+        joined = " + also ".join(parts)
+        return "%s -- doing several of these together is what collection looks like" % joined
+    if parts:
+        return "%s, past the threshold for what any normal program does" % parts[0]
+    return "crossed a detection threshold"
+
+
+def render_plain(event):
+    """The non-technical view. See the module comment above."""
+    actor = event.get("actor", {})
+    early = event.get("tier") == "early"
+    confidence = event.get("confidence", "unknown")
+
+    label = "[EARLY WARNING]" if early else "[ALERT]"
+    headline = ("Something is reading this computer's memory"
+                if early else "Suspicious activity detected")
+
+    exe = (actor.get("executable") or {}).get("exe_path")
+    who = 'program "%s" (PID %s)' % (actor.get("leaf_comm") or "?",
+                                     actor.get("leaf_pid"))
+    if exe:
+        who += "\n     running: %s" % exe
+    who += "\n     started from %s" % _describe_origin(actor)
+    if actor.get("root_cmdline"):
+        who += '\n     which was: %s' % actor["root_cmdline"]
+
+    out = []
+    out.append("")
+    out.append("%s %s" % (label, headline))
+    out.append("  When: %s" % event.get("timestamp", "?"))
+    out.append("  Who:  %s" % who)
+    what = _plain_what(event)
+    out.append("  What: %s" % what[0])
+    for extra in what[1:]:
+        out.append("        %s" % extra)
+    out.append("  Why flagged: %s" % _plain_why(event))
+    out.append("  Confidence:  %s%s" % (
+        confidence,
+        "  (an early warning -- it may not have taken much yet)" if early else ""))
+
+    resp = event.get("response") or {}
+    if resp.get("throttled"):
+        out.append("  Action taken: slowed this program down (%s)" % resp.get("detail"))
+    elif early:
+        out.append("  Action taken: none -- recorded only")
+    out.append("")
+    return "\n".join(out)
+
+
+def tail(path, limit=None, plain=False):
     """Render the JSONL logfile human-readably.  Used by `tripwire.py --tail`."""
     if not os.path.exists(path):
         return "no logfile at %s -- nothing has fired" % path
@@ -248,4 +425,5 @@ def tail(path, limit=None):
         return "%s exists but contains no records -- nothing has fired" % path
     if limit:
         records = records[-limit:]
-    return "\n".join(render_human(r) for r in records)
+    render = render_plain if plain else render_human
+    return "\n".join(render(r) for r in records)

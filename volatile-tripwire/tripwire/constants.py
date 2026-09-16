@@ -81,6 +81,18 @@ EV_PROC_META = 3
 EV_NET_TABLE = 4
 EV_SOCK_DIAG = 5
 EV_MODULE = 6
+EV_RARE_OPEN = 7
+
+# The "rare doors": whole-machine memory interfaces. On a normal system
+# essentially nothing opens these, which is what makes an allowlist viable for
+# them and hopeless for /proc or the network tables.
+RARE_DOORS = (B_DEVMEM, B_CRASH, B_KCORE)
+
+# Event tiers. EARLY fires on the rare-door allowlist check, before enough has
+# been read to judge completeness. CONFIRMED is the original threshold-based
+# alert and is unchanged.
+TIER_EARLY = "early"
+TIER_CONFIRMED = "confirmed"
 
 # --- namespace identifiers used by the engine and in the event record -------
 NS_MEMORY = "memory"
