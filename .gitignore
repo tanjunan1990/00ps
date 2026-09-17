@@ -2,3 +2,9 @@
 __pycache__/
 *.pyc
 *.tar.gz
+*.zip
+
+# Generated copies of the source, for pasting into a chat assistant.
+# Kept locally, not committed: they go stale the moment the code changes.
+docs/CODE-BUNDLE.md
+docs/CLAUDE-CONTEXT.md

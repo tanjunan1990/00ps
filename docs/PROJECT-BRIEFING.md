@@ -6,9 +6,10 @@ wrong with it.**
 
 Written to be handed to someone — or to an AI assistant — who needs to
 understand and explain this project without having watched it being built.
-Everything needed is in this one file. The source code is a separate upload
-(`CODE-BUNDLE.md`); you do not need it to explain the concepts, only to discuss
-the implementation.
+Everything needed is in this one file. The source code lives alongside it in
+`volatile-tripwire/`, and `docs/make-code-bundle.sh` will gather it into a
+single `CODE-BUNDLE.md` for uploading; you do not need that bundle to explain
+the concepts, only to discuss the implementation.
 
 Last updated: 2026-09-16. Status: working, deployed and tested on an Ubuntu
 EC2 instance against real acquisition tools. Several known gaps, listed at
