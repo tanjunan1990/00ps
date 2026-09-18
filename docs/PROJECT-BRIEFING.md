@@ -107,6 +107,11 @@ This is the central move of the whole design, and the one worth emphasising:
 it converts a judgement about *intent*, which software cannot make, into
 arithmetic about *completeness*, which it can.
 
+**But completeness can only speak late** — by the time the fraction is large
+the copying is finished. So a second question is asked alongside it, and that
+one is answerable almost immediately: **"is this on track to take everything?"**
+See section 6.5.
+
 ### Concept 3 — a fraction needs a true denominator
 
 "You read 2 GB" means nothing alone. 2 GB out of what?
@@ -213,20 +218,30 @@ users merge into one actor.
 
 Over a sliding 60-second window, per actor:
 
-| Category | Hit when |
-|---|---|
-| **Memory** | Coverage ≥ 0.80 of any single target's real extent |
-| **Processes** | Breadth ≥ 0.70 of running processes **and** at least one sensitive artifact, **or** sensitive artifacts on ≥ 20 processes |
-| **Network** | ≥ 2 protocol tables read, **or** any `sock_diag` dump |
+| Category | Hit when | Weight |
+|---|---|---|
+| **Memory** | Coverage ≥ 0.80 of any single target's real extent | **2** if the target is whole-machine (`/dev/mem`, `/dev/crash`, `/proc/kcore`), else 1 |
+| **Processes** | Breadth ≥ 0.70 of running processes **and** at least one sensitive artifact, **or** sensitive artifacts on ≥ 20 processes | 1 |
+| **Network** | ≥ 2 protocol tables read, **or** any `sock_diag` dump | 1 |
 
-Then: **fire when ≥ 2 of the 3 categories are hit by one actor.** `--sensitive`
-lowers that to 1.
+Then: **fire when the weight reaches 2.** `--sensitive` lowers that to 1.
 
-### Why two
+### Why two, and why memory is worth two on its own
 
-One category alone is ambiguous — plenty of legitimate software does exactly
-one of these things all day. Doing *several* within the same minute is what
-collection looks like and what single-purpose software does not do.
+One category alone is usually ambiguous — plenty of legitimate software does
+exactly one of these things all day. Doing *several* within the same minute is
+what collection looks like and what single-purpose software does not do.
+
+The exception is taking **all of physical memory**. That is not a hint of
+acquisition, it *is* acquisition, and it needs no corroboration. Requiring a
+second category is precisely what missed AVML in testing (section 9), because a
+memory dump only ever hits memory. Weighting it at 2 fixes that case without
+touching the others: a broad process sweep is still worth one and still stays
+silent alone, which is what keeps `needrestart` quiet.
+
+This is the "strong and weak signals" split that section 11 listed as the most
+valuable small change, and it resolves the tension in the table at the end of
+section 9 — a tension that no single threshold value could fix.
 
 ### The deliberate asymmetry in the process rule
 
@@ -243,6 +258,66 @@ scores 100% breadth and still stays silent.
 
 `cmdline` is classified routine, not sensitive, despite being private-ish,
 because plain `ps` reads it for every process on the machine.
+
+### 6.5 Measuring the shape, not just the total
+
+Coverage answers *how much has been taken*, which cannot be answered early. On
+the test machine a full dump takes about 390 ms, so an alert at 0.80 lands
+after roughly 310 ms of it is already copied. Accurate and useless.
+
+So the reads are also judged on their **shape**, which is visible within the
+first few megabytes:
+
+- are they **contiguous and forward-moving** — a few large runs, not thousands
+  of scattered pokes?
+- are they **sustained** at a rate that would consume the whole target quickly?
+
+A debugger reads small regions and stops. A profiler samples. A crash handler
+takes one region. None of them stream a memory device end to end at line rate.
+
+**The rate bar is a projection, not a number.** Hardcoding "100 MB/s is
+suspicious" would be wrong on a machine of a different size. What is asked
+instead is: *at the current rate, would this consume the target's entire real
+extent within the window?* That scales itself — roughly 35 MB/s on the 2 GiB
+test box, roughly 8.5 GB/s on a 512 GiB server, with no threshold changed
+between them.
+
+**Why this does not cost specificity.** Detecting earlier normally means
+accepting more false positives. Here the filter changed axis rather than
+loosening: the legitimate partial readers that the 0.80 threshold exists to
+exclude fail the run-count and projection tests too, however many bytes they
+eventually read. Something reading 90% of a target in ten thousand scattered
+reads over fifty seconds trips the completeness rule and not this one. Both
+answers are right; this one also catches the dump at 3%.
+
+It applies to the three whole-machine doors only. Reading all of *one
+process's* memory is what a debugger or a checkpoint tool does routinely, so
+that stays with the completeness rule.
+
+**The plumbing was already there.** The kernel half coalesces contiguous reads
+and reports every 4 MiB, and userspace holds the event 0.08 ms later. So the
+judgement runs about 500 times across a full dump and is pure arithmetic each
+time. Nothing in the kernel needed to change for this; the decision rule was
+simply looking at the wrong quantity, one second too late.
+
+**What it gives up, stated plainly.** A burst ends after two seconds of
+silence, and the projection rejects anything not on track to finish quickly. An
+actor who reads slowly, or pauses every couple of seconds, defeats this tier
+completely. It buys earliness against fast acquisition and takes nothing away
+from the completeness rule, but it does not extend cover to the patient case.
+
+### 6.6 Closing the quiet door into the same data
+
+The read accounting watches `read`, `readv`, `pread64` and `preadv`. Bytes can
+also leave a tracked file descriptor through `splice`, `sendfile` and
+`copy_file_range`, which issue **no read syscall at all** — so a dump written
+that way was invisible to the byte accounting, and therefore to both rules.
+
+This is the same class of gap `sock_diag` was for the connection tables, and it
+becomes a more attractive route precisely because the read path is now watched
+more closely. All three are now probed, feeding the same accounting: each takes
+an optional offset pointer, and when it is non-NULL the kernel leaves the file
+position alone, which is exactly `pread` semantics.
 
 ---
 
@@ -285,18 +360,20 @@ Unidentifiable executables **fail closed**. A program that cannot be
 identified while opening `/dev/mem` is more suspicious than a merely
 unrecognised one, not less.
 
-### 7.3 Two tiers
+### 7.3 Three tiers
 
-|  | **Early warning** (new) | **Alert** (original, unchanged) |
-|---|---|---|
-| Fires on | an unrecognised program *opening* a rare door | completeness thresholds crossed |
-| Bytes taken so far | possibly none | measured, substantial |
-| Latency | ~0.08 ms after the open | after the evidence accumulates |
-| Response available | log, optionally throttle | log |
-| False-positive source | an unrecognised but legitimate tool | the `needrestart` case |
+|  | **Early warning** | **In progress** | **Alert** (original) |
+|---|---|---|---|
+| Asks | do I recognise this program? | is this on track to take everything? | how much was actually taken? |
+| Fires on | an unrecognised program *opening* a rare door | the shape of the read, a few MB in | completeness thresholds crossed |
+| Bytes taken so far | possibly none | ~1–3% | ~80% |
+| Latency | ~0.08 ms after the open | ~10 ms into a dump | after the evidence accumulates |
+| Response available | log, optionally throttle | log | log |
+| Evaded by | being allowlisted | reading slowly or scattered | reading under 80% |
+| False-positive source | an unrecognised but legitimate tool | none observed | the `needrestart` case |
 
-The original 80%/70% correlation rule is **untouched**. The early tier sits in
-front of it. Setting `flag_unallowlisted_rare_door: false` restores the
+The original 80%/70% correlation rule is **untouched** in what it measures; only
+its weighting changed (section 6). The two earlier tiers sit in front of it. Setting `flag_unallowlisted_rare_door: false` restores the
 previous behaviour exactly. Being on the allowlist exempts a program from the
 early flag only — it is still measured against completeness like anything else.
 
@@ -543,8 +620,13 @@ State these plainly; a tripwire whose gaps are unknown is worse than none.
 
 1. **Kernel-module acquisition is not detected** (LiME). Structural, and the
    central assumption's blind spot. Closable — see section 11.
-2. **Slow acquisition evades it.** Judgement is over a 60-second window; 10%
-   every ten minutes never accumulates.
+2. **Slow acquisition evades it, and the in-progress tier makes that gap
+   sharper rather than smaller.** Judgement is over a 60-second window; 10%
+   every ten minutes never accumulates. The shape rule additionally rejects
+   anything not on track to finish quickly, and a two-second pause resets its
+   state. So a patient actor defeats both rules. This is the honest cost of
+   detecting early and it is not mitigated; a long-horizon accumulator would
+   be the answer and is not built.
 3. **Deep-inspecting legitimate software causes false positives.** Demonstrated
    with `needrestart`. The 2-of-3 default mitigates it; `--sensitive` restores
    it.
@@ -580,41 +662,65 @@ State these plainly; a tripwire whose gaps are unknown is worse than none.
 
 Listed in the order they would be worth doing. None of this is implemented.
 
-**1. Split signals into strong and weak.** Whole-machine memory capture fires
-alone; everything else still needs two categories. Small, high confidence,
-provable against both real tools.
+**1. ~~Split signals into strong and weak.~~ BUILT.** Whole-machine memory
+capture now carries a weight of 2 and fires alone; everything else stays at 1
+and still needs a partner. See section 6. This closes the
+recognised-but-malicious case the allowlist could not: a tool on the allowlist
+that takes only memory is now reported by the confirmed tier rather than
+missed.
 
-> *Partially overtaken by the rare-door allowlist (section 7).* AVML now
-> produces an **early warning** under default settings, so the practical miss
-> is addressed. But the *confirmed* tier still requires two categories, so a
-> recognised-but-malicious tool taking only memory would still be logged late.
-> Worth doing for that case.
-
-**2. Lower the memory threshold from 0.80.** AVML cleared it by 0.006.
+**2. ~~Lower the memory threshold from 0.80.~~ ADDRESSED, but not by lowering
+it.** AVML cleared 0.80 by 0.006, so the margin was real. Lowering the number
+would have been a one-for-one trade — every legitimate partial reader that sat
+below the line moves above it. Instead a second question is asked about the
+*shape* of the reading, which separates acquisition from legitimate partial
+reads at about 3% taken and on a stricter axis than the threshold used. See
+section 6.5. The 0.80 threshold itself is unchanged and still the final word on
+completeness.
 
 **3. Watch the exits, not just the entrances.** Hook the kernel's file-write and
 network-send functions and measure how much leaves in one burst against RAM
 size. This closes the LiME gap: a kernel module never *reads* through a watched
 interface, but it must still push the data out somewhere. LiME's dump was
-1.5 GB on a 2 GB machine. Medium size, untested, and the most valuable item
-here.
+1.5 GB on a 2 GB machine. Medium size, untested, and now the most valuable
+remaining item.
 
-**4. Check where a loaded module came from.** Normal modules live in
+> Unrelated to this, the `splice`/`sendfile`/`copy_file_range` bypass of the
+> read accounting is now closed (section 6.6). That was a hole on the *entrance*
+> side, not the exit side, and does nothing for LiME.
+
+**4. Extend the shape rule to `/proc/<pid>/mem`.** Phase 1 covers the three
+whole-machine doors only. Harvesting credentials out of another process's
+memory is still judged only at 80% coverage plus weight. It needs an extra
+discriminator, because gdb, criu and checkpoint tools read that interface
+legitimately — most likely the count of distinct target processes, plus whether
+the target sits outside the actor's own process family. Small, and the obvious
+next step.
+
+**5. A `process_vm_readv` probe.** That syscall reads another process's memory
+without opening anything at all, so it is invisible today. Same class of hole
+as `splice` was, and it pairs naturally with item 4.
+
+**6. Check where a loaded module came from.** Normal modules live in
 `/lib/modules/<kernel>/`; LiME's came from a home directory. Small. Proves odd
 code loaded, not that memory was taken.
 
-**5. Watch the kernel tainted flag** for out-of-tree/unsigned bits. Small, but
+**7. Watch the kernel tainted flag** for out-of-tree/unsigned bits. Small, but
 legitimate drivers (NVIDIA, VirtualBox) trip it too.
 
-**6. Warn at startup if the kernel is already tainted.** Covers the window
+**8. Warn at startup if the kernel is already tainted.** Covers the window
 before the tool started. On the test machine it would immediately report that
 unvouched code had been loaded and `lime` was still resident. Tiny.
 
-**7. Always record module loads.** They currently leave no trace whatsoever
+**9. Always record module loads.** They currently leave no trace whatsoever
 unless something else fires. Tiny.
 
-**8. Address the slow-acquisition gap.** No approach chosen; options are a
-longer window or a slow-moving cumulative total.
+**10. Address the slow-acquisition gap.** Now the largest hole, and wider
+than it was: the in-progress tier deliberately ignores anything not on track to
+finish quickly, so a patient actor evades every rule the tool has. The likely
+answer is a second, much longer coverage window at a high threshold — cheap,
+because the interval sets already merge, and it costs nothing in false
+positives since the threshold stays high.
 
 ### Considered and declined
 

@@ -139,12 +139,16 @@ def render_human(event):
     trig = event.get("trigger", {})
     ev = event.get("evidence", {})
 
-    early = event.get("tier") == "early"
+    tier = event.get("tier")
+    early = tier == "early"
+    headlines = {
+        "early": "EARLY WARNING: UNRECOGNISED PROGRAM ON A RARE MEMORY DOOR",
+        "streaming": "ACQUISITION IN PROGRESS: READ ON TRACK TO TAKE EVERYTHING",
+    }
     out = []
     out.append("=" * 72)
     out.append("%s  %s" % (
-        "EARLY WARNING: UNRECOGNISED PROGRAM ON A RARE MEMORY DOOR" if early
-        else "VOLATILE ACQUISITION DETECTED",
+        headlines.get(tier, "VOLATILE ACQUISITION DETECTED"),
         event.get("timestamp", "?")))
     out.append("=" * 72)
     out.append("  tier / confidence : %s / %s"
@@ -162,14 +166,35 @@ def render_human(event):
         out.append("  response         : %s" % (
             ("THROTTLED -- " + str(resp.get("detail"))) if resp.get("throttled")
             else "log only (%s)" % resp.get("detail")))
-    out.append(
-        "  namespaces hit : %s  (%d of %d required)"
-        % (
-            ", ".join(trig.get("namespaces", [])) or "-",
-            len(trig.get("namespaces", [])),
-            trig.get("required", 0),
+    traj = (event.get("evidence") or {}).get("trajectory")
+    if traj:
+        out.append("  target           : %s" % traj.get("target"))
+        out.append(
+            "  burst so far     : %d bytes in %d run(s) over %.3fs  (%.2f%% of extent)"
+            % (traj.get("burst_bytes", 0), traj.get("burst_runs", 0),
+               traj.get("burst_seconds", 0.0),
+               traj.get("burst_fraction", 0.0) * 100.0))
+        rate = traj.get("bytes_per_second")
+        out.append(
+            "  rate / projected : %s  ->  whole target in %.1fs (horizon %.0fs)"
+            % ("instantaneous" if rate is None
+               else "%.1f MiB/s" % (rate / float(1 << 20)),
+               traj.get("projected_seconds", 0.0),
+               traj.get("projection_seconds", 0.0)))
+    if trig.get("rule"):
+        # Rule-based tiers (early, streaming) are not scored by category
+        # weight, so a tally would be noise. They carry their own reasoning.
+        for reason in trig.get("reasons", []):
+            out.append("  why            : %s" % reason)
+    else:
+        out.append(
+            "  namespaces hit : %s  (weight %s of %d required)"
+            % (
+                ", ".join(trig.get("namespaces", [])) or "-",
+                trig.get("weight", len(trig.get("namespaces", []))),
+                trig.get("required", 0),
+            )
         )
-    )
     out.append("  actor lineage  : pid %s  %s" % (actor.get("root_pid"), actor.get("root_comm")))
     if actor.get("root_cmdline"):
         out.append("                   %s" % actor["root_cmdline"])
@@ -292,6 +317,19 @@ def _describe_origin(actor):
     return "an unknown session"
 
 
+def _plain_seconds(s):
+    """A duration as a person would say it, ready to follow "in ...".
+
+    Rounded hard on purpose: the point is how alarming the number is, not its
+    precision, and the exact figure is in the record either way.
+    """
+    if s < 1:
+        return "in under a second"
+    if s < 90:
+        return "in about %d seconds" % round(s)
+    return "in about %d minutes" % round(s / 60.0)
+
+
 def _plain_bytes(n):
     for unit, size in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
         if n >= size:
@@ -309,6 +347,20 @@ def _plain_what(event):
         out.append(
             "opened %s, the direct window onto the computer's memory"
             % rare.get("door")
+        )
+
+    traj = ev.get("trajectory")
+    if traj:
+        runs = traj.get("burst_runs", 0)
+        out.append(
+            "started copying the computer's memory through %s -- %s so far, "
+            "taken in %d unbroken %s"
+            % (traj.get("target"), _plain_bytes(traj.get("burst_bytes", 0)),
+               runs, "stretch" if runs == 1 else "stretches")
+        )
+        out.append(
+            "at the speed it is going, it would have all of it %s"
+            % _plain_seconds(traj.get("projected_seconds", 0.0))
         )
 
     mem = ev.get("memory")
@@ -353,6 +405,10 @@ def _plain_why(event):
     if trig.get("rule") == "unallowlisted_rare_door":
         return ("almost nothing on a normal computer opens this, and this "
                 "program is not on the approved list")
+    if trig.get("rule") == "read_on_track_to_take_everything":
+        return ("it is reading straight through the computer's memory at full "
+                "speed, which is what copying all of it looks like -- normal "
+                "programs read small scattered pieces and stop")
     hits = trig.get("namespaces", [])
     names = {"memory": "copied memory", "process": "swept the program list",
              "network": "dumped network connections"}
@@ -368,12 +424,20 @@ def _plain_why(event):
 def render_plain(event):
     """The non-technical view. See the module comment above."""
     actor = event.get("actor", {})
-    early = event.get("tier") == "early"
+    tier = event.get("tier")
+    early = tier == "early"
+    streaming = tier == "streaming"
     confidence = event.get("confidence", "unknown")
 
-    label = "[EARLY WARNING]" if early else "[ALERT]"
-    headline = ("Something is reading this computer's memory"
-                if early else "Suspicious activity detected")
+    if streaming:
+        label = "[IN PROGRESS]"
+        headline = "Something is copying this computer's memory right now"
+    elif early:
+        label = "[EARLY WARNING]"
+        headline = "Something is reading this computer's memory"
+    else:
+        label = "[ALERT]"
+        headline = "Suspicious activity detected"
 
     exe = (actor.get("executable") or {}).get("exe_path")
     who = 'program "%s" (PID %s)' % (actor.get("leaf_comm") or "?",
@@ -394,14 +458,17 @@ def render_plain(event):
     for extra in what[1:]:
         out.append("        %s" % extra)
     out.append("  Why flagged: %s" % _plain_why(event))
-    out.append("  Confidence:  %s%s" % (
-        confidence,
-        "  (an early warning -- it may not have taken much yet)" if early else ""))
+    qualifier = ""
+    if early:
+        qualifier = "  (an early warning -- it may not have taken much yet)"
+    elif streaming:
+        qualifier = "  (caught while it is still going -- it has not finished yet)"
+    out.append("  Confidence:  %s%s" % (confidence, qualifier))
 
     resp = event.get("response") or {}
     if resp.get("throttled"):
         out.append("  Action taken: slowed this program down (%s)" % resp.get("detail"))
-    elif early:
+    elif early or streaming:
         out.append("  Action taken: none -- recorded only")
     out.append("")
     return "\n".join(out)

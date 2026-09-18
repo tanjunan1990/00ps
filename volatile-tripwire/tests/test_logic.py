@@ -374,6 +374,224 @@ class TestNetworkScoring(unittest.TestCase):
         self.assertFalse(n.evaluate(2.0, c)[0])
 
 
+class TestStreamTracker(unittest.TestCase):
+    """The shape rule on its own: does a read look like it will take it all?"""
+
+    EXTENT = 1 << 30                       # a 1 GiB target
+
+    def _cfg(self, **over):
+        over.setdefault("trajectory_floor_bytes", 64 << 20)
+        over.setdefault("trajectory_projection_seconds", 60.0)
+        return cfg(**over)
+
+    def _tracker(self, **over):
+        from tripwire.trajectory import StreamTracker
+        return StreamTracker(self.EXTENT, self._cfg(**over))
+
+    def _sweep(self, tracker, total, chunk=4 << 20, rate=None, start_ts=0.0):
+        """Feed a contiguous forward sweep at ``rate`` bytes per second."""
+        off, ts = 0, start_ts
+        while off < total:
+            n = min(chunk, total - off)
+            tracker.record(ts, off, off + n)
+            off += n
+            ts += 0.0 if rate is None else n / float(rate)
+        return ts
+
+    def test_fast_sequential_sweep_fires_far_below_the_old_threshold(self):
+        """The whole point: flagged at a few percent, not at eighty."""
+        t = self._tracker()
+        self._sweep(t, 80 << 20, rate=1 << 30)          # 80 MiB at 1 GiB/s
+        fires, detail = t.evaluate()
+        self.assertTrue(fires)
+        self.assertLess(detail["burst_fraction"], 0.10)
+        self.assertEqual(detail["burst_runs"], 1)
+
+    def test_below_the_evidence_floor_is_silent(self):
+        """Never draw a conclusion from a trickle, however fast it is."""
+        t = self._tracker()
+        self._sweep(t, 8 << 20, rate=1 << 30)
+        fires, detail = t.evaluate()
+        self.assertFalse(fires)
+        self.assertFalse(detail["enough_evidence"])
+        self.assertTrue(detail["on_track"])
+
+    def test_scattered_reads_never_fire(self):
+        """A debugger pokes. Volume alone is not the signal -- shape is."""
+        t = self._tracker()
+        for i in range(400):
+            off = i * (1 << 22) * 3                     # gaps between each
+            t.record(i * 0.001, off, off + (1 << 20))
+        fires, detail = t.evaluate()
+        self.assertFalse(fires)
+        self.assertFalse(detail["sequential"])
+        self.assertGreater(detail["burst_runs"], detail["max_runs"])
+
+    def test_slow_reader_never_fires(self):
+        """Contiguous, large, unbroken -- and still rejected by the projection.
+
+        Small chunks keep it inside the burst gap, so the ONLY thing turning
+        this down is the rate. That is the case the projection exists for.
+        """
+        t = self._tracker()
+        self._sweep(t, 128 << 20, chunk=1 << 20, rate=1 << 20)     # 1 MiB/s
+        fires, detail = t.evaluate()
+        self.assertFalse(fires)
+        self.assertTrue(detail["enough_evidence"])
+        self.assertTrue(detail["sequential"])
+        self.assertFalse(detail["on_track"])
+        self.assertGreater(detail["projected_seconds"], 60.0)
+
+    def test_rereading_the_same_region_does_not_accumulate(self):
+        """Spinning on one block must not look like progress through a target."""
+        t = self._tracker()
+        for i in range(200):
+            t.record(i * 0.001, 0, 8 << 20)
+        fires, detail = t.evaluate()
+        self.assertFalse(fires)
+        self.assertEqual(detail["burst_bytes"], 8 << 20)
+
+    def test_a_gap_ends_the_burst(self):
+        """Pausing resets the shape -- the known, deliberate hole."""
+        t = self._tracker(trajectory_gap_seconds=2.0)
+        end = self._sweep(t, 80 << 20, rate=1 << 30)
+        self.assertTrue(t.evaluate()[0])
+        t.record(end + 5.0, 1 << 30, (1 << 30) + 4096)
+        fires, detail = t.evaluate()
+        self.assertFalse(fires)
+        self.assertEqual(detail["burst_bytes"], 4096)
+        self.assertEqual(t.bursts, 2)
+
+    def test_projection_scales_with_the_machine(self):
+        """The bar is a projection, not a byte rate, so it sizes itself.
+
+        The same 200 MiB/s read is on track on a small machine and nowhere
+        near it on a large one -- with no threshold changed between them.
+        """
+        from tripwire.trajectory import StreamTracker
+        rate = 200 << 20
+        small = StreamTracker(2 << 30, self._cfg())        # 2 GiB of RAM
+        large = StreamTracker(512 << 30, self._cfg())      # 512 GiB of RAM
+        for t in (small, large):
+            self._sweep(t, 128 << 20, rate=rate)
+        self.assertTrue(small.evaluate()[0])
+        self.assertFalse(large.evaluate()[0])
+
+    def test_floor_is_clamped_to_a_small_target(self):
+        """The rule still means something on a target smaller than the floor."""
+        from tripwire.trajectory import StreamTracker
+        t = StreamTracker(1000, self._cfg())
+        self.assertEqual(t.floor_bytes, 1000)
+
+
+class TestTrajectoryTier(unittest.TestCase):
+    """The shape rule wired into the engine, where it must speak immediately."""
+
+    EXTENT = 1 << 30
+
+    def setUp(self):
+        from tripwire.engine import Engine
+        from tripwire.response import ResponseHook
+
+        class Recorder(ResponseHook):
+            def __init__(self):
+                self.events = []
+
+            def fire(self, event):
+                self.events.append(event)
+
+        self.rec = Recorder()
+        self.Engine = Engine
+
+    def _engine(self, **over):
+        over.setdefault("flag_unallowlisted_rare_door", False)
+        return self.Engine(
+            cfg(**over), FakeExtents(self.EXTENT), self.rec, clock=lambda: 0.0,
+            pid_source=lambda: list(range(1, 201)),
+        )
+
+    def _dump(self, eng, bucket=B_KCORE, total=80 << 20, rate=1 << 30,
+              root=900, chunk=4 << 20):
+        from tripwire.constants import EV_MEM_READ
+        off, ts, last = 0, 1.0, None
+        while off < total:
+            n = min(chunk, total - off)
+            last = eng.handle_event(ts, EV_MEM_READ, root, root + 1, "child",
+                                    0, bucket, off, n) or last
+            off += n
+            ts += n / float(rate)
+        return last
+
+    def test_fires_during_the_read_not_on_the_tick(self):
+        """The record must exist before tick() is ever called.
+
+        A dump finishes in well under a second, so anything waiting for the
+        evaluation interval reports a read that is already over.
+        """
+        eng = self._engine()
+        ev = self._dump(eng)
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["tier"], "streaming")
+        self.assertEqual(ev["confidence"], "high")
+        self.assertEqual(ev["trigger"]["rule"], "read_on_track_to_take_everything")
+        self.assertEqual(len(self.rec.events), 1)
+
+    def test_fires_far_below_the_completeness_threshold(self):
+        eng = self._engine()
+        ev = self._dump(eng)
+        taken = ev["evidence"]["trajectory"]["burst_fraction"]
+        self.assertLess(taken, 0.10)
+        # And the completeness rule, judged on the same bytes, still says no.
+        eng.tick(2.0)
+        confirmed = [e for e in self.rec.events if e["tier"] == "confirmed"]
+        self.assertEqual(confirmed, [])
+
+    def test_one_dump_produces_one_record(self):
+        """Events arrive every few megabytes; the log must not get one each."""
+        eng = self._engine()
+        self._dump(eng, total=512 << 20)
+        self.assertEqual(len(self.rec.events), 1)
+
+    def test_can_be_disabled(self):
+        eng = self._engine(enable_trajectory_tier=False)
+        self.assertIsNone(self._dump(eng))
+        self.assertEqual(self.rec.events, [])
+
+    def test_one_process_memory_is_not_judged_on_shape_yet(self):
+        """Phase 1 covers the whole-machine doors only.
+
+        Reading all of ONE process's memory is what a debugger or a checkpoint
+        tool does routinely, so it needs a discriminator this rule does not
+        have and stays with the completeness rule.
+        """
+        from tripwire.constants import B_PIDMEM
+        eng = self._engine()
+        self.assertIsNone(self._dump(eng, bucket=B_PIDMEM))
+        self.assertEqual(self.rec.events, [])
+
+    def test_slow_dump_is_not_flagged(self):
+        """The patient attacker, stated as a known gap rather than hidden."""
+        eng = self._engine()
+        self.assertIsNone(self._dump(eng, total=128 << 20, rate=1 << 20))
+        self.assertEqual(self.rec.events, [])
+
+    def test_record_is_json_serialisable(self):
+        import json
+        eng = self._engine()
+        ev = self._dump(eng)
+        json.loads(json.dumps(ev))
+
+    def test_both_renderings_survive_the_new_tier(self):
+        from tripwire.response import render_human, render_plain
+        eng = self._engine()
+        ev = self._dump(eng)
+        self.assertIn("ACQUISITION IN PROGRESS", render_human(ev))
+        plain = render_plain(ev)
+        self.assertIn("[IN PROGRESS]", plain)
+        for jargon in ("breadth", "lineage", "coverage", "namespace", "extent"):
+            self.assertNotIn(jargon, plain.lower())
+
+
 class TestConfig(unittest.TestCase):
     def test_defaults_documented(self):
         missing = set(config_mod.DEFAULTS) - set(config_mod.RATIONALE)
@@ -393,6 +611,11 @@ class TestConfig(unittest.TestCase):
             {"trigger_namespaces_required": 4},
             {"window_seconds": -1},
             {"network_tables_threshold": 0},
+            {"trajectory_max_runs": 0},
+            {"trajectory_gap_seconds": 0},
+            {"trajectory_floor_bytes": 0},
+            {"memory_whole_machine_weight": 0},
+            {"memory_whole_machine_weight": 4},
         ):
             with self.assertRaises(ValueError):
                 cfg(**bad)
@@ -416,6 +639,9 @@ class TestEngineTrigger(unittest.TestCase):
         self.rec = Recorder()
 
     def _engine(self, **over):
+        # These tests are about the CONFIRMED tier. The shape rule is off
+        # unless a test asks for it, so one failure never implicates two rules.
+        over.setdefault("enable_trajectory_tier", False)
         return self.Engine(
             cfg(**over), FakeExtents(1000), self.rec,
             clock=lambda: 0.0,
@@ -425,9 +651,43 @@ class TestEngineTrigger(unittest.TestCase):
     def _feed(self, eng, ts, evt_type, root, arg32=0, target=0, off=0, length=0):
         eng.handle_event(ts, evt_type, root, root + 1, "child", target, arg32, off, length)
 
-    def test_single_namespace_does_not_fire_by_default(self):
+    def test_weak_namespace_alone_does_not_fire(self):
+        """A broad process sweep on its own stays silent -- the needrestart case."""
+        from tripwire.constants import A_ENVIRON, EV_PROC_META
+        eng = self._engine()
+        for pid in range(1, 190):
+            self._feed(eng, 1.0, EV_PROC_META, 100, arg32=A_ENVIRON, target=pid)
+        eng.tick(2.0)
+        self.assertEqual(self.rec.events, [])
+
+    def test_whole_machine_memory_fires_alone(self):
+        """Taking ALL of physical memory needs no corroborating category.
+
+        This is the behaviour change: requiring a second namespace is what let
+        a memory-only acquisition pass unreported.
+        """
         from tripwire.constants import EV_MEM_READ
         eng = self._engine()
+        self._feed(eng, 1.0, EV_MEM_READ, 100, arg32=B_DEVMEM, length=1000)
+        eng.tick(2.0)
+        self.assertEqual(len(self.rec.events), 1)
+        ev = self.rec.events[0]
+        self.assertEqual(ev["trigger"]["namespaces"], ["memory"])
+        self.assertEqual(ev["trigger"]["weight"], 2)
+        self.assertEqual(ev["confidence"], "high")
+
+    def test_one_process_memory_does_not_fire_alone(self):
+        """Reading one process's memory is weaker evidence and still needs a partner."""
+        from tripwire.constants import B_PIDMEM, EV_MEM_READ
+        eng = self._engine()
+        self._feed(eng, 1.0, EV_MEM_READ, 100, arg32=B_PIDMEM, target=42, length=1000)
+        eng.tick(2.0)
+        self.assertEqual(self.rec.events, [])
+
+    def test_flat_count_can_be_restored(self):
+        """memory_whole_machine_weight=1 reproduces the previous behaviour exactly."""
+        from tripwire.constants import EV_MEM_READ
+        eng = self._engine(memory_whole_machine_weight=1)
         self._feed(eng, 1.0, EV_MEM_READ, 100, arg32=B_DEVMEM, length=1000)
         eng.tick(2.0)
         self.assertEqual(self.rec.events, [])
@@ -452,10 +712,14 @@ class TestEngineTrigger(unittest.TestCase):
         self.assertEqual(len(self.rec.events), 1)
 
     def test_evidence_is_not_merged_across_lineages(self):
-        """Two unrelated actors, each doing one namespace, must not combine."""
-        from tripwire.constants import EV_MEM_READ, EV_SOCK_DIAG
+        """Two unrelated actors, each doing one namespace, must not combine.
+
+        Both halves are deliberately worth ONE, so the only way to reach the
+        threshold is by wrongly pooling them.
+        """
+        from tripwire.constants import B_PIDMEM, EV_MEM_READ, EV_SOCK_DIAG
         eng = self._engine()
-        self._feed(eng, 1.0, EV_MEM_READ, 100, arg32=B_DEVMEM, length=1000)
+        self._feed(eng, 1.0, EV_MEM_READ, 100, arg32=B_PIDMEM, target=42, length=1000)
         self._feed(eng, 1.0, EV_SOCK_DIAG, 200, arg32=1)
         eng.tick(2.0)
         self.assertEqual(self.rec.events, [])
@@ -624,6 +888,7 @@ class TestEarlyTier(unittest.TestCase):
         self.throttle = RecordingThrottle()
 
     def _engine(self, allow=None, ident=None, **over):
+        over.setdefault("enable_trajectory_tier", False)
         return self.Engine(
             cfg(**over), FakeExtents(1000), self.rec, clock=lambda: 0.0,
             pid_source=lambda: list(range(1, 201)),
@@ -703,8 +968,11 @@ class TestEarlyTier(unittest.TestCase):
         eng.tick(2.0)
         self.assertEqual(self.rec.events[-1]["confidence"], "high")
 
+        # Weight 1 -- one process's memory, accepted only because --sensitive
+        # lowered the bar -- is the weaker evidence "medium" now describes.
+        from tripwire.constants import B_PIDMEM
         eng2 = self._engine(trigger_namespaces_required=1)
-        eng2.handle_event(1.0, EV_MEM_READ, 800, 801, "y", 0, B_DEVMEM, 0, 1000)
+        eng2.handle_event(1.0, EV_MEM_READ, 800, 801, "y", 42, B_PIDMEM, 0, 1000)
         eng2.tick(2.0)
         self.assertEqual(self.rec.events[-1]["confidence"], "medium")
 
@@ -804,6 +1072,7 @@ class TestNoSelfTestCoupling(unittest.TestCase):
         os.path.join("tripwire", "intervals.py"),
         os.path.join("tripwire", "lineage.py"),
         os.path.join("tripwire", "namespaces.py"),
+        os.path.join("tripwire", "trajectory.py"),
         os.path.join("tripwire", "response.py"),
         os.path.join("tripwire", "identity.py"),
         os.path.join("tripwire", "throttle.py"),

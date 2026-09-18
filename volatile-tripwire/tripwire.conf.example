@@ -19,7 +19,23 @@
   "network_tables_threshold": 2,
 
   "trigger_namespaces_required": 2,
+  "memory_whole_machine_weight": 2,
   "refire_cooldown_seconds": null,
+
+  "_trajectory_comment": [
+    "The in-progress tier: judges the SHAPE of a read rather than its total,",
+    "so a memory dump is flagged a few megabytes in instead of at 80%.",
+    "Applies to /dev/mem, /dev/crash and /proc/kcore only.",
+    "The rate bar is a projection, not a byte count -- it fires only if the",
+    "observed rate would consume the WHOLE target within the horizon, so it",
+    "scales itself to the size of the machine and needs no per-host tuning.",
+    "Set enable_trajectory_tier false to rely purely on completeness."
+  ],
+  "enable_trajectory_tier": true,
+  "trajectory_floor_bytes": 67108864,
+  "trajectory_max_runs": 8,
+  "trajectory_projection_seconds": null,
+  "trajectory_gap_seconds": 2.0,
 
   "logfile": "/var/log/volatile-tripwire.log",
   "max_journal_records": 20000,

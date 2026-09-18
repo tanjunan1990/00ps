@@ -82,6 +82,44 @@ process's mapped memory), and, for `/proc/kcore`, from parsing its own ELF
 program headers. See [How it works](#how-it-works) for why kcore needs special
 handling.
 
+### Why completeness alone speaks too late, and what is measured instead
+
+Coverage answers "how much was taken". That question cannot be answered early:
+by the time the fraction is large, the acquisition is finished and the record
+is accurate and useless. On the test machine a full dump takes about 390 ms, so
+an alert at 80% lands after roughly 310 ms of it has already been copied.
+
+So a second thing is measured alongside coverage — the **shape** of the
+reading, which is answerable within the first few megabytes:
+
+* are the reads **contiguous and forward-moving** — a few large runs rather
+  than thousands of scattered pokes?
+* are they **sustained** at a rate that would consume the whole target quickly?
+
+A debugger reads small regions and stops. A profiler samples. A crash handler
+takes one region. None of them stream a memory device end to end at line rate.
+
+**The rate bar is a projection, not a number.** Hardcoding "100 MB/s is
+suspicious" would be wrong on a different-sized machine, so what is asked
+instead is: *at the current rate, would this consume the target's entire real
+extent within the window?* That scales itself — about 35 MB/s on a 2 GiB box,
+about 8.5 GB/s on a 512 GiB server, with no threshold changed between them.
+
+This detects a dump at roughly **3% taken instead of 80%**, and it does so
+without loosening the filter: the legitimate partial readers that the 0.80
+threshold exists to exclude fail the run-count and projection tests too,
+regardless of how many bytes they eventually read.
+
+It applies to the three whole-machine doors only (`/dev/mem`, `/dev/crash`,
+`/proc/kcore`). Reading all of *one process's* memory is what a debugger or a
+checkpoint tool does routinely, so it stays with the coverage rule.
+
+**What it gives up, plainly:** a burst ends after a couple of seconds of
+silence, and the projection rejects anything not on track to finish quickly. An
+actor who reads slowly, or pauses every two seconds, defeats this tier
+completely. It buys earliness against fast acquisition and takes nothing away
+from the coverage rule, but it does not extend cover to the patient case.
+
 ### Why one actor means a whole process tree
 
 Real live-response collection is a shell script driving short-lived child
@@ -94,14 +132,31 @@ ancestor of whatever process did the work. One SSH login is one actor. One cron
 job is one actor. The kernel stamps the lineage root onto every event at the
 moment it happens, so a child that exits immediately is still counted.
 
-### Why it takes two namespaces to fire
+### Why it takes two namespaces to fire — and the one exception
 
-By default the tool fires only when one lineage hits **two of the three**
-namespaces inside the window. Sweeping *across* namespaces is what live
-response looks like; a single-purpose monitoring agent stays in its lane. That
-choice trades some sensitivity for a much lower false-positive rate.
+By default the tool fires only when one lineage reaches a **weight of two**
+inside the window. Sweeping *across* namespaces is what live response looks
+like; a single-purpose monitoring agent stays in its lane. That choice trades
+some sensitivity for a much lower false-positive rate.
 
-`--sensitive` fires on a single namespace hit.
+Weight is not a flat count, because the categories are not equally telling:
+
+| What was hit | Weight |
+|---|---|
+| Memory, on a **whole-machine** target (`/dev/mem`, `/dev/crash`, `/proc/kcore`) | **2** — fires alone |
+| Memory, on one process's `/proc/<pid>/mem` | 1 |
+| Running process set | 1 |
+| Network connection state | 1 |
+
+Taking *all of physical memory* needs no corroboration — it is the thing being
+looked for, not a hint of it. Requiring a second category is exactly what let a
+memory-only acquisition pass unreported in testing. Everything else stays at
+one, because each has routine explanations and only becomes telling in
+combination, which is what keeps a broad-but-legitimate process sweep silent.
+
+Set `memory_whole_machine_weight` to 1 to restore the flat count.
+
+`--sensitive` fires on a weight of one.
 
 ### The false positive it is explicitly built to avoid
 
@@ -248,7 +303,7 @@ Leave it running; `ctrl-c` to stop.
 | `-c, --config PATH` | JSON config file (see `tripwire.conf.example`) |
 | `-l, --logfile PATH` | Where event records go (default `/var/log/volatile-tripwire.log`) |
 | `-w, --window SECONDS` | Sliding burst window (default 60) |
-| `--sensitive` | Fire on a **single** namespace hit instead of 2 of 3 |
+| `--sensitive` | Fire on a **weight of one** instead of two (see [weighting](#why-it-takes-two-namespaces-to-fire--and-the-one-exception)) |
 | `-f, --foreground` | Also echo fires to stdout |
 | `--tail` | Pretty-print the logfile and exit |
 | `--show-extents` | Print computed memory extents and exit (no eBPF) |
@@ -358,6 +413,12 @@ leave you running on a default you believe you changed. Keys beginning with
 | `process_deep_pids_threshold` | `20` | Processes whose *sensitive* artifacts were read — enough on its own, because reading `environ`/`maps`/`fd` across dozens of processes has no routine explanation. Well above what a debugger or a single `ps` touches. |
 | `network_tables_threshold` | `2` | Reading one table is routine (a health check reads `/proc/net/tcp`). Several protocol families in a burst is enumeration. A `sock_diag` dump counts on its own. |
 | `trigger_namespaces_required` | `2` | Cross-namespace sweeping is the live-response signature, and is what a single-purpose agent does not do. `--sensitive` sets this to 1. |
+| `memory_whole_machine_weight` | `2` | What a memory hit on `/dev/mem`, `/dev/crash` or `/proc/kcore` counts toward the trigger. 2 means it fires alone, which is correct: taking all of memory needs no corroboration, and requiring a partner is what let a memory-only acquisition pass. Set to 1 for a flat count. |
+| `enable_trajectory_tier` | `true` | Judge the **shape** of a read as well as its total, so a dump is flagged a few megabytes in rather than at 80%. `false` relies purely on completeness. |
+| `trajectory_floor_bytes` | `67108864` (64 MiB) | Evidence floor before the shape is judged at all — never conclude from a trickle. About 3% of a 2 GiB machine, reached a few milliseconds into a real dump. |
+| `trajectory_max_runs` | `8` | Maximum discontiguous pieces the bytes may have arrived in. Acquisition sweeps; a debugger pokes. A target genuinely split into several chunks lands in that many, so this sits just above. |
+| `trajectory_projection_seconds` | `null` (= window) | Fire only if the observed rate would consume the target's **whole** extent within this long. A projection rather than a byte rate, so the rule sizes itself to the machine instead of needing per-host tuning. |
+| `trajectory_gap_seconds` | `2.0` | Silence that ends a burst and resets the shape. This is what puts slow, paused reading outside this tier — a known, deliberate gap. |
 | `refire_cooldown_seconds` | `null` (= window) | Without it, a collector running for ten minutes writes hundreds of near-identical records. |
 | `logfile` | `/var/log/volatile-tripwire.log` | |
 | `max_journal_records` | `20000` | Cap on retained coverage records per (lineage, target). Sequential readers coalesce to a handful. On overflow the **oldest** are dropped, which can only ever *under*-report coverage. |
@@ -594,6 +655,15 @@ count, which would inflate coverage on every short read.
 | `pread64`, `preadv` | `[off, off + ret)`, `pos` untouched |
 | `lseek` | sets `pos` to the return value (so `SEEK_CUR`/`SEEK_END` are free) |
 | `mmap` | `[offset, offset + length)` — see limitations |
+| `splice`, `sendfile64`, `copy_file_range` | same as `pread`/`read`, on the **input** descriptor |
+
+The last row exists because those three move bytes out of a descriptor
+**without issuing any read syscall at all**. Without them, a dump written with
+`splice()` would be entirely invisible to the byte accounting, and therefore to
+both the coverage rule and the shape rule — the same class of gap `sock_diag`
+was for the connection tables. All three take an optional offset pointer; when
+it is non-NULL the kernel leaves the file position alone, which is exactly
+`pread` semantics, so no new accounting logic is needed.
 
 `/proc/<pid>/exe` and `/proc/<pid>/fd/N` are read via `readlink`, not `open`, so
 those are probed separately. Without that, an `ls -l` sweep of every
@@ -738,42 +808,50 @@ not know is worse than no tripwire.
 
 3. **A deep-inspecting monitoring agent is a plausible false positive.** An APM
    or security agent that reads `environ` and `maps` across the process table
-   genuinely looks acquisition-shaped. The 2-of-3 default exists mostly to
-   reduce this; `--sensitive` reintroduces it. Tune
+   genuinely looks acquisition-shaped. The weighting exists mostly to reduce
+   this — a process sweep is worth one and still needs a partner, so it stays
+   silent on its own; `--sensitive` reintroduces the problem. Tune
    `process_deep_pids_threshold` upward if you run such an agent.
 
-4. **The kcore extent derivation is x86_64-oriented.** It assumes the direct
+4. **Slow acquisition evades the shape rule by construction.** The projection
+   rejects anything not on track to finish inside the window, and a two-second
+   pause resets the burst. An actor taking a little at a time defeats this tier
+   entirely and is judged only by the coverage rule — which they also defeat,
+   since coverage is measured over the same window. This is the honest cost of
+   detecting early, and it is not mitigated.
+
+5. **The kcore extent derivation is x86_64-oriented.** It assumes the direct
    map appears as `PT_LOAD` segments that map 1:1 onto physical RAM. On an
    unexpected layout it degrades loudly rather than silently.
 
-5. **Pid reuse** within a single window can misattribute evidence.
+6. **Pid reuse** within a single window can misattribute evidence.
 
-6. **A process that exits without `close()`** loses up to one flush window
+7. **A process that exits without `close()`** loses up to one flush window
    (4 MiB) of its pending read run, because an implicit close at exit raises no
    `close` syscall. Irrelevant against an 80%-of-RAM threshold.
 
-7. **`/proc/<pid>/mem` extents are racy.** The target's mappings are snapshotted
+8. **`/proc/<pid>/mem` extents are racy.** The target's mappings are snapshotted
    when the actor opens the file and can change while it is being read.
 
-8. **Per-thread metadata is not counted.** `/proc/<pid>/task/<tid>/…` is not
+9. **Per-thread metadata is not counted.** `/proc/<pid>/task/<tid>/…` is not
    classified.
 
-9. **Kernel-version sensitivity.** Syscall tracepoints vary. The tool checks
+10. **Kernel-version sensitivity.** Syscall tracepoints vary. The tool checks
    tracefs at startup and drops probes for tracepoints this kernel lacks,
    listing them in the banner — the paths they covered are then unwatched.
 
-10. **The tool does not hide.** An examiner who looks will find it and can stop
+11. **The tool does not hide.** An examiner who looks will find it and can stop
     it before acquiring. This is a detection PoC, not an evasion one.
 
-11. **Overhead is not optimised.** A hash lookup happens on every `read`,
+12. **Overhead is not optimised.** A hash lookup happens on every `read`,
     `write` and `open` on the system. Correctness and readability were
     prioritised over speed, per the PoC brief.
 
-12. **The throttle is not containment**, is weakest against I/O-bound work,
+13. **The throttle is not containment**, is weakest against I/O-bound work,
     and leaves a process capped if the tool dies mid-throttle (mitigated by
     automatic expiry and release-on-exit). This is why it is off by default.
 
-13. **The allowlist needs maintaining.** Updating an allowlisted binary
+14. **The allowlist needs maintaining.** Updating an allowlisted binary
     changes its hash, and it will start producing early warnings until the
     entry is refreshed.
 
