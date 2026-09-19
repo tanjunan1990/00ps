@@ -319,6 +319,12 @@ more closely. All three are now probed, feeding the same accounting: each takes
 an optional offset pointer, and when it is non-NULL the kernel leaves the file
 position alone, which is exactly `pread` semantics.
 
+Tested on the box (section 9), **`splice` was a genuinely open hole and is now
+closed.** The other two turn out not to be usable against a memory target on
+this kernel — `sendfile` returns `EOVERFLOW` at kcore's high file offsets and
+`EINVAL` on `/dev/mem`. Their probes are kept because they cost nothing and use
+the same code path, but the honest claim is one hole closed, not three.
+
 ---
 
 ## 7. The rare-door allowlist, and the throttle
@@ -601,6 +607,67 @@ disk, and a CPU quota does nothing about I/O. **You can only throttle the part
 that is CPU-bound**, so the effect against a real tool is smaller than a
 microbenchmark suggests.
 
+### The shape rule, against real AVML — CAUGHT AT 3.25% INSTEAD OF 86%
+
+Run 2026-09-18 on the same box. AVML was **added to the allowlist on purpose**,
+so the rare-door flag stays quiet and the only thing that can speak is the new
+shape rule.
+
+| | Before | After |
+|---|---|---|
+| First record | none — AVML hit only memory, and memory alone did not fire | **in-progress tier at 0.106 s** |
+| Memory taken at that point | — | **3.25%** (67,760,127 of 2,086,596,608 bytes) |
+| What was observed | — | 2 unbroken runs, 638 MB/s, projecting 3.27 s to take all of it |
+| Confirmed alert | missed entirely | fires at 11.1 s, 86.3% coverage, weight 2 |
+
+Two separate things to notice.
+
+The **in-progress record arrives 105× earlier** than the confirmed one — 0.106
+seconds into the read rather than 11.1 seconds.
+
+And the **confirmed alert now fires at all**, which it did not before. That is
+the weighting change, not the shape rule: whole-machine memory is worth two, so
+it reaches the threshold alone. Under the old flat count this exact run produced
+nothing.
+
+Under full default settings all three tiers fire in order: early at the open,
+in-progress 102 ms later, confirmed 10.5 s after that.
+
+### The false-positive checks — all four silent
+
+| Case | What it did | Result |
+|---|---|---|
+| Scattered reader | 400 MB of kcore in random 1 MiB pokes — **6× more than the amount that flagged AVML** | silent |
+| Slow sequential reader | 200 MB of kcore, contiguous, at ~5 MiB/s | silent |
+| `ps aux` | broad routine process sweep | silent |
+| `needrestart` | breadth 1.0, 115 deep pids | silent |
+
+The scattered reader is the important one. It read **six times the volume** that
+triggered the alert on AVML and stayed quiet, because volume is not what the
+rule measures. That is the specificity claim demonstrated rather than argued —
+detecting earlier did not come at the cost of more false alarms.
+
+The `needrestart` check was verified not to be vacuous: the same run under
+`--sensitive` fires with weight 1, which proves it did perform the full process
+sweep and that the weighting is what keeps it silent at the default.
+
+### The splice bypass — found to be real, then closed
+
+Before this work, `splice()` could move memory out of a watched file descriptor
+**without issuing a single `read()` syscall**, so the byte accounting saw
+nothing and neither rule could speak. Demonstrated and then caught:
+
+```
+64 MiB spliced out of /proc/kcore, zero read() calls
+caught by the in-progress tier in 41 ms, at 1.63 GB/s
+```
+
+`sendfile` and `copy_file_range` turned out **not** to be usable routes on this
+kernel — `sendfile` returns `EOVERFLOW` at kcore's high file offsets and
+`EINVAL` on `/dev/mem`. Their probes are kept because they share the same
+accounting path and cost nothing, but only `splice` closed a hole that was
+demonstrably open, and it is worth saying that rather than implying three.
+
 ### The key tension these tests expose
 
 | | Categories touched | Default (2 of 3) | `--sensitive` (1 of 3) |
@@ -610,7 +677,16 @@ microbenchmark suggests.
 
 Neither setting is right. They fail in opposite directions. This is not
 fixable by adjusting a number — it requires treating the categories as having
-different evidential weight (section 11, item 1).
+different evidential weight.
+
+**This is now fixed.** Weighting whole-machine memory at 2 resolves both rows
+at once, and it was verified on the box: AVML fires under default settings,
+`needrestart` stays silent under the same settings.
+
+| | Categories touched | Old default | Old `--sensitive` | **New default** |
+|---|---|---|---|---|
+| AVML — real acquisition | memory only | missed | caught | **caught, at 3.25%** |
+| needrestart — routine | process only | silent | false alarm | **silent** |
 
 ---
 

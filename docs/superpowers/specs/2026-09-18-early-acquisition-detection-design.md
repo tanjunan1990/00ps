@@ -1,7 +1,7 @@
 # Early acquisition detection — design
 
 **Date:** 2026-09-18
-**Status:** approved, phase 1
+**Status:** built and validated on the EC2 box, 2026-09-18. Measured results in section 5.
 **Supersedes nothing.** Extends the detection logic described in
 `docs/PROJECT-BRIEFING.md` sections 6 and 7.
 
@@ -240,15 +240,51 @@ Every one carries an entry in `RATIONALE`, enforced by the existing
 - the existing "no tool names in the detection path" and "no self-test
   reference" tests must still pass
 
-**On the EC2 box** (`docs/PROJECT-BRIEFING.md` section 9 setup):
+**On the EC2 box** — run 2026-09-18, kernel 6.17.0-1017-aws, 1.94 GiB RAM.
+All 96 unit tests pass there as well as locally, and the eBPF program compiles
+and attaches with the three new probes and none dropped.
 
-- re-run AVML and record **the exact coverage at which the trajectory tier
-  fires**. This is the headline number for the writeup; expect 1–3% against
-  the previous 80.6%.
-- re-run the `needrestart` case under default settings and confirm it stays
-  silent.
-- re-run the built-in self-test and confirm all three categories still score
-  as before.
+**AVML, allowlisted, so only the shape rule can speak:**
+
+| | Old behaviour | New |
+|---|---|---|
+| First record | none — AVML hit only memory, and memory alone did not fire | **streaming tier at 0.106 s** |
+| Memory taken at that point | — | **3.25%** (67,760,127 of 2,086,596,608 bytes) |
+| Shape observed | — | 2 runs, 638 MB/s, projecting 3.27 s to take all of it |
+| Confirmed alert | missed entirely under 2-of-3 | fires at 11.1 s, 86.3% coverage, weight 2 |
+
+The confirmed alert firing at all is the weighting change: memory alone now
+reaches the threshold. The streaming record arrives **105× earlier** than it.
+
+**AVML under full default settings** — all three tiers fire in order: early at
+the open, streaming 102 ms later, confirmed 10.5 s after that.
+
+**False positives — all four silent under default settings:**
+
+| Case | What it did | Result |
+|---|---|---|
+| Scattered reader | 400 MB of kcore in random 1 MiB pokes — **6× more than the amount that flagged AVML** | silent |
+| Slow sequential reader | 200 MB of kcore, contiguous, at ~5 MiB/s | silent |
+| `ps aux` | broad routine process sweep | silent |
+| `needrestart` | breadth 1.0, 115 deep pids — the known false positive | silent |
+
+The scattered-reader result is the one that matters: it read six times the
+volume that triggered the alert on AVML and stayed quiet, which is the
+specificity claim in section 2 demonstrated rather than argued. The
+`needrestart` check was verified not to be vacuous — the same run under
+`--sensitive` fires with weight 1, confirming it did perform the full sweep
+and that the weighting is what keeps it silent.
+
+**The splice bypass, demonstrated and then closed:** 64 MiB moved out of
+`/proc/kcore` via `splice()` with **zero `read()` syscalls issued** — caught by
+the streaming tier in 41 ms at 1.63 GB/s. Without the new probe this would have
+been invisible to both rules.
+
+`sendfile` and `copy_file_range` turned out **not** to be viable routes on this
+kernel: `sendfile` returns `EOVERFLOW` at kcore's high file offsets and
+`EINVAL` on `/dev/mem`. Their probes are kept because they cost nothing and
+share the same accounting path, but only `splice` closed a demonstrable hole,
+and the documentation should say so rather than imply three.
 
 One existing test changes meaning and must be updated deliberately rather than
 quietly: `test_single_namespace_does_not_fire_by_default` currently asserts

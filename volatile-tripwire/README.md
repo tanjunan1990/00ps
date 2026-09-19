@@ -665,6 +665,13 @@ was for the connection tables. All three take an optional offset pointer; when
 it is non-NULL the kernel leaves the file position alone, which is exactly
 `pread` semantics, so no new accounting logic is needed.
 
+Measured on the test box: `splice` was a real, open bypass — 64 MiB moved out of
+`/proc/kcore` with zero `read()` calls — and is now caught. `sendfile` and
+`copy_file_range` could not be made to reach a memory target at all
+(`EOVERFLOW` at kcore's high offsets, `EINVAL` on `/dev/mem`); their probes are
+kept because they share the same path and cost nothing, but only `splice` closed
+a hole that was demonstrably open.
+
 `/proc/<pid>/exe` and `/proc/<pid>/fd/N` are read via `readlink`, not `open`, so
 those are probed separately. Without that, an `ls -l` sweep of every
 `/proc/<pid>/exe` would be invisible.
