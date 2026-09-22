@@ -7,13 +7,23 @@
     "Run `python3 tripwire.py --show-config` to print the effective values",
     "together with the rationale for each one.",
     "",
-    "NOTE: _comment is itself not a valid key -- delete this block before use."
+    "Keys beginning with _ are ignored as comments; this block may stay."
   ],
 
   "window_seconds": 60.0,
   "eval_interval_seconds": 1.0,
 
-  "memory_coverage_threshold": 0.8,
+  "memory_coverage_threshold": 0.1,
+  "_cross_process_comment": [
+    "Successful reads only, in the same window, excluding the reader's lineage.",
+    "Each qualifying PID needs 64 KiB of distinct bytes; all gates must pass.",
+    "Target lineage groups approximate unrelatedness. Unknown groups are excluded.",
+    "This rule has weight 2, logs only, and does not match executable names."
+  ],
+  "memory_cross_process_min_pids": 5,
+  "memory_cross_process_min_groups": 3,
+  "memory_cross_process_min_bytes_per_pid": 65536,
+  "memory_cross_process_min_total_bytes": 1048576,
   "process_breadth_threshold": 0.7,
   "process_deep_pids_threshold": 20,
   "network_tables_threshold": 2,
@@ -24,12 +34,12 @@
 
   "_trajectory_comment": [
     "The in-progress tier: judges the SHAPE of a read rather than its total,",
-    "so a memory dump is flagged a few megabytes in instead of at 80%.",
+    "using a default 64 MiB floor independently of the 10% coverage rule.",
     "Applies to /dev/mem, /dev/crash and /proc/kcore only.",
     "The rate bar is a projection, not a byte count -- it fires only if the",
     "observed rate would consume the WHOLE target within the horizon, so it",
     "scales itself to the size of the machine and needs no per-host tuning.",
-    "Set enable_trajectory_tier false to rely purely on completeness."
+    "Set enable_trajectory_tier false to disable streaming; early checks stay enabled."
   ],
   "enable_trajectory_tier": true,
   "trajectory_floor_bytes": 67108864,

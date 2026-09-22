@@ -11,6 +11,7 @@ from .constants import (
     ALL_NAMESPACES,
     ARTIFACT_NAME,
     BUCKET_NAME,
+    B_PIDMEM,
     EV_MEM_MMAP,
     EV_MEM_READ,
     EV_MODULE,
@@ -128,12 +129,17 @@ class Engine(object):
         return lin
 
     def handle_event(self, ts, evt_type, root_pid, leaf_pid, leaf_comm,
-                     target_pid, arg32, off, length):
+                     target_pid, arg32, off, length, target_root_pid=0, leaf_tgid=None):
         """Ingest one kernel event.  ``ts`` is wall-clock seconds."""
         lin = self._lineage(root_pid)
         lin.last_activity = ts
         lin.last_leaf = (leaf_pid, leaf_comm)
         lin.note_leaf(ts, leaf_pid, leaf_comm, evt_type)
+
+        if (evt_type == EV_MEM_READ and arg32 == B_PIDMEM
+                and target_pid != (leaf_tgid if leaf_tgid is not None else leaf_pid)
+                and target_root_pid != root_pid):
+            lin.memory.record_process_read(ts, target_pid, target_root_pid, off, length)
 
         if evt_type in (EV_MEM_READ, EV_MEM_MMAP):
             onto = lin.memory.record_read(ts, arg32, target_pid, off, length)
@@ -354,22 +360,21 @@ class Engine(object):
         return fired
 
     def _weigh(self, hits, results):
-        """How much the categories that were hit are worth, together.
+        """Count memory once at its strongest applicable weight.
 
-        Not a flat count. Taking ALL of physical memory needs no corroboration
-        -- it is the thing being looked for, not a hint of it -- and requiring
-        a second category is precisely what let a memory-only acquisition pass
-        unreported. Reading one process's memory, sweeping the process table,
-        or listing connections each stay worth one, because each of those has
-        routine explanations and only becomes telling in combination.
+        Whole-machine coverage and broad process-memory reads can each carry
+        a default alert. Single-process coverage needs another namespace.
         """
         weight = 0
         for ns in hits:
             _hit, detail = results[ns]
-            if ns == NS_MEMORY and detail and detail.get("whole_machine_hit"):
-                weight += self.config.memory_whole_machine_weight
-            else:
-                weight += 1
+            ns_weight = 1
+            if ns == NS_MEMORY and detail:
+                if detail.get("whole_machine_hit"):
+                    ns_weight = self.config.memory_whole_machine_weight
+                if detail.get("cross_process", {}).get("hit"):
+                    ns_weight = max(ns_weight, 2)
+            weight += ns_weight
         return weight
 
     def _evaluate(self, lin, now):
@@ -398,6 +403,7 @@ class Engine(object):
         if lin.rare_doors:
             evidence["rare_doors"] = lin.rare_doors
 
+        cross_hit = results[NS_MEMORY][1] and results[NS_MEMORY][1].get("cross_process", {}).get("hit")
         return {
             "timestamp": _iso_utc(now),
             "epoch": round(now, 6),
@@ -407,8 +413,9 @@ class Engine(object):
             # statement, and so is all of physical memory on its own;
             # --sensitive deliberately accepts weaker evidence than either,
             # and the record says which you are looking at.
-            "confidence": "high" if weight >= 2 else "medium",
+            "confidence": "high" if weight >= 2 and not cross_hit else "medium",
             "trigger": {
+                "rule": "cross_process_memory_reads" if cross_hit else "namespace_thresholds",
                 "namespaces": hits,
                 "weight": weight,
                 "required": self.config.trigger_namespaces_required,
@@ -461,7 +468,14 @@ def _reasons(hits, results):
         if not detail:
             continue
         if ns == NS_MEMORY:
-            top = detail["targets"][0]
+            cross = detail.get("cross_process", {})
+            if cross.get("hit"):
+                out.append("read %d distinct bytes across %d processes in %d target lineage groups"
+                           % (cross["read_bytes"], cross["qualified_pids"], cross["target_groups"]))
+            crossed = [t for t in detail["targets"] if t["crossed_threshold"]]
+            if not crossed:
+                continue
+            top = crossed[0]
             out.append(
                 "read %.1f%% of %s (%d of %d bytes, threshold %.0f%%)"
                 % (

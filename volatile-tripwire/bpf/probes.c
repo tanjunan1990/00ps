@@ -104,6 +104,7 @@ struct event_t {
     u32 leaf_pid;
     u32 leaf_tgid;
     u32 target_pid;
+    u32 target_root_pid; /* known target lineage, zero if unavailable */
     u32 arg32;          /* bucket / artifact / table / dump-confirmed */
     char comm[TASK_COMM_LEN];
 };
@@ -363,6 +364,8 @@ static __always_inline void flush_pending(void *ctx, struct fdinfo_t *fi,
     struct event_t e = {};
     fill(&e, EV_MEM_READ, tgid, pid);
     e.target_pid = fi->target_pid;
+    u32 *target_root = lineage.lookup(&fi->target_pid);
+    e.target_root_pid = target_root ? *target_root : 0;
     e.arg32 = fi->bucket;
     e.off = fi->pend_start;
     e.len = fi->pend_end - fi->pend_start;
@@ -384,7 +387,9 @@ static __always_inline void account_read(void *ctx, struct fdinfo_t *fi,
         fi->pend_start = off;
         fi->pend_end = off + len;
     }
-    if (fi->pend_end - fi->pend_start >= FLUSH_BYTES)
+    /* Small process reads must be visible even without an explicit close.
+     * Whole-machine reads retain batching to limit event volume. */
+    if (fi->bucket == B_PIDMEM || fi->pend_end - fi->pend_start >= FLUSH_BYTES)
         flush_pending(ctx, fi, tgid, pid);
 }
 
@@ -727,6 +732,8 @@ TRACEPOINT_PROBE(syscalls, sys_enter_mmap)
     struct event_t e = {};
     fill(&e, EV_MEM_MMAP, tgid, pid);
     e.target_pid = fi->target_pid;
+    u32 *target_root = lineage.lookup(&fi->target_pid);
+    e.target_root_pid = target_root ? *target_root : 0;
     e.arg32 = fi->bucket;
     e.off = args->off;
     e.len = args->len;

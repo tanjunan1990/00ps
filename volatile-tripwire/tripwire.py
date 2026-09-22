@@ -276,6 +276,10 @@ def banner(cfg, extents, args, setsid_sym, seeded, dropped,
     )
     out.append("      memory         : coverage >= %.2f of a target's real extent"
                % cfg.memory_coverage_threshold)
+    out.append("      memory sweep   : >= %d pids in >= %d target lineage groups,"
+               % (cfg.memory_cross_process_min_pids, cfg.memory_cross_process_min_groups))
+    out.append("                       >= %d bytes/pid and >= %d bytes total (successful reads)"
+               % (cfg.memory_cross_process_min_bytes_per_pid, cfg.memory_cross_process_min_total_bytes))
     if cfg.memory_whole_machine_weight > 1:
         out.append("                       (a WHOLE-MACHINE target counts %d, so it"
                    % cfg.memory_whole_machine_weight)
@@ -380,6 +384,8 @@ class Runner(object):
             leaf_pid=e.leaf_pid,
             leaf_comm=e.comm.decode("utf-8", "replace"),
             target_pid=e.target_pid,
+            target_root_pid=e.target_root_pid,
+            leaf_tgid=e.leaf_tgid,
             arg32=e.arg32,
             off=e.off,
             length=e.len,

@@ -1,53 +1,10 @@
-"""Is this read on track to take everything?
+"""Whole-machine read shape, independent of coverage and process breadth.
 
-The completeness rule in ``namespaces.py`` measures how much has been taken.
-That question cannot be answered early: by the time the fraction is large the
-acquisition is finished, and the record is accurate and useless.
-
-This module measures something else -- the SHAPE of the reading -- which is
-answerable within the first few megabytes.  An acquisition is distinguishable
-from every legitimate reader almost immediately:
-
-  * its reads are CONTIGUOUS and forward-moving -- a few large runs, not
-    thousands of scattered pokes
-  * it is SUSTAINED at a rate that would consume the whole target quickly
-
-A debugger reads small regions and stops.  A profiler samples.  A crash handler
-takes one region.  None of them stream a memory device end to end at line rate.
-
-WHY THE RATE BAR IS A PROJECTION AND NOT A NUMBER
--------------------------------------------------
-Hardcoding "100 MB/s is suspicious" would be wrong on a different-sized
-machine.  The bar asked here is instead:
-
-    at the current rate, would this consume the target's ENTIRE real extent
-    within the window?
-
-That scales itself.  On a 2 GiB machine the bar works out around 35 MB/s; on a
-512 GiB server the same rule demands about 8.5 GB/s before it will say
-anything.  No per-machine tuning, and the threshold means the same thing
-everywhere.
-
-WHY THIS DOES NOT COST SPECIFICITY
------------------------------------
-Detecting earlier normally means accepting more false positives.  Here it does
-not, because the filter moved axis rather than loosening.
-
-The 0.80 threshold exists to exclude legitimate partial readers.  This rule
-excludes them too, and more strictly: they fail the run-count test and the
-projection test regardless of how many bytes they eventually read.  Something
-that reads 90% of a target in ten thousand scattered reads over fifty seconds
-trips the completeness rule and not this one.  Both answers are correct; this
-one also catches the dump at 3%.
-
-WHAT IT GIVES UP
-----------------
-A burst ends after a gap of silence, and the projection explicitly rejects
-anything not on track to finish quickly.  So an actor who reads slowly, or
-pauses every couple of seconds, defeats this tier completely.  That is a known
-and deliberate trade: this tier buys earliness against fast acquisition and
-takes nothing away from the completeness rule, but it does not extend cover to
-the patient case.
+A burst qualifies after its byte floor, merged-range limit and projected
+full-target duration pass. Merged ranges do not prove forward read order;
+legitimate bulk readers can also qualify. Slow or paused reads can evade this
+rule. Modeled coverage now defaults to 10%, and successful reads across process
+targets have a separate rule in namespaces.py.
 """
 
 from .intervals import IntervalSet

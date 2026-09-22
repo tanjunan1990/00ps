@@ -9,7 +9,11 @@ import json
 DEFAULTS = {
     "window_seconds": 60.0,
     "eval_interval_seconds": 1.0,
-    "memory_coverage_threshold": 0.8,
+    "memory_coverage_threshold": 0.1,
+    "memory_cross_process_min_pids": 5,
+    "memory_cross_process_min_groups": 3,
+    "memory_cross_process_min_bytes_per_pid": 64 << 10,
+    "memory_cross_process_min_total_bytes": 1 << 20,
     "process_breadth_threshold": 0.7,
     "process_deep_pids_threshold": 20,
     "network_tables_threshold": 2,
@@ -47,10 +51,20 @@ RATIONALE = {
         "How often thresholds are re-evaluated. Bounds detection latency; "
         "cheap because evaluation is pure arithmetic over small structures.",
     "memory_coverage_threshold":
-        "Fraction of a target's real extent one lineage must read. Acquisition "
-        "takes EVERYTHING; partial reads of memory are normal (debuggers, "
-        "profilers, crash handlers). 0.8 leaves room for the unreadable holes "
-        "and skipped reserved regions that real dumpers hit.",
+        "Fraction of a target extent read in the window. 0.10 detects partial "
+        "capture earlier; one process still needs another namespace by default.",
+    "memory_cross_process_min_pids":
+        "Distinct external process-memory targets with qualifying successful "
+        "reads. Five excludes ordinary single-process debugging.",
+    "memory_cross_process_min_groups":
+        "Known target lineage groups required among qualifying pids. Three "
+        "reduces alerts for debugging one process family; not proof of unrelatedness.",
+    "memory_cross_process_min_bytes_per_pid":
+        "Distinct bytes successfully read per qualifying pid. 64 KiB filters "
+        "tiny inspection reads without requiring a fraction of its mappings.",
+    "memory_cross_process_min_total_bytes":
+        "Sum of distinct virtual-address bytes across qualifying pids. 1 MiB "
+        "is a tunable evidence floor, not proof of malicious intent or unique RAM.",
     "process_breadth_threshold":
         "Distinct pids touched / live pid count. A collector enumerates nearly "
         "the whole process table. 0.7 tolerates processes that start or exit "
@@ -78,10 +92,9 @@ RATIONALE = {
         "Where the structured event records are appended, one JSON object per "
         "line.",
     "max_journal_records":
-        "Cap on retained coverage records per (lineage, target). Sequential "
-        "readers coalesce to a handful; only a random-offset reader can grow "
-        "this. On overflow the OLDEST records are dropped, which can only "
-        "ever UNDER-report coverage.",
+        "Cap on retained records per (lineage, target) journal. Adjacent reads "
+        "merge only at equal timestamps. On overflow oldest records are "
+        "dropped, conservatively under-reporting coverage.",
     "lineage_idle_gc_seconds":
         "Lineages with no evidence for this long are forgotten, bounding "
         "memory on a long-running sensor.",
@@ -156,6 +169,10 @@ _FLOAT_KEYS = {
     "throttle_duration_seconds",
 }
 _INT_KEYS = {
+    "memory_cross_process_min_pids",
+    "memory_cross_process_min_groups",
+    "memory_cross_process_min_bytes_per_pid",
+    "memory_cross_process_min_total_bytes",
     "process_deep_pids_threshold",
     "network_tables_threshold",
     "trigger_namespaces_required",
@@ -231,6 +248,10 @@ def load(path=None, overrides=None):
 
 
 def _validate(v):
+    for key in ("memory_cross_process_min_pids", "memory_cross_process_min_groups",
+                "memory_cross_process_min_bytes_per_pid", "memory_cross_process_min_total_bytes"):
+        if v[key] < 1:
+            raise ValueError("%s must be >= 1" % key)
     if v["window_seconds"] <= 0:
         raise ValueError("window_seconds must be > 0")
     if not 0 < v["memory_coverage_threshold"] <= 1.0:

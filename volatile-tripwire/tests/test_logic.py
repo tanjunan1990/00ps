@@ -227,24 +227,24 @@ class TestMemoryScoring(unittest.TestCase):
     def test_hit_at_threshold(self):
         c = cfg()
         m = MemoryEvidence(FakeExtents(1000), c)
-        m.record_read(1.0, B_DEVMEM, 0, 0, 800)
+        m.record_read(1.0, B_DEVMEM, 0, 0, 100)
         hit, detail = m.evaluate(2.0, c)
         self.assertTrue(hit)
-        self.assertAlmostEqual(detail["targets"][0]["coverage"], 0.8)
+        self.assertAlmostEqual(detail["targets"][0]["coverage"], 0.1)
 
     def test_partial_read_is_not_a_hit(self):
-        """Debuggers and profilers read memory. Acquisition reads all of it."""
+        """Reads below the per-target floor do not score coverage."""
         c = cfg()
         m = MemoryEvidence(FakeExtents(1000), c)
-        m.record_read(1.0, B_DEVMEM, 0, 0, 500)
+        m.record_read(1.0, B_DEVMEM, 0, 0, 50)
         self.assertFalse(m.evaluate(2.0, c)[0])
 
     def test_targets_are_not_aggregated(self):
-        """40% of /dev/mem plus 40% of kcore is not 80% of anything."""
+        """6% of /dev/mem plus 6% of kcore is not 10% of either."""
         c = cfg()
         m = MemoryEvidence(FakeExtents(1000), c)
-        m.record_read(1.0, B_DEVMEM, 0, 0, 400)
-        m.record_read(1.0, B_KCORE, 0, 0, 400)
+        m.record_read(1.0, B_DEVMEM, 0, 0, 60)
+        m.record_read(1.0, B_KCORE, 0, 0, 60)
         hit, detail = m.evaluate(2.0, c)
         self.assertFalse(hit)
         self.assertEqual(len(detail["targets"]), 2)
@@ -253,7 +253,7 @@ class TestMemoryScoring(unittest.TestCase):
         c = cfg()
         m = MemoryEvidence(FakeExtents(1000), c)
         for _ in range(10):
-            m.record_read(1.0, B_DEVMEM, 0, 0, 500)
+            m.record_read(1.0, B_DEVMEM, 0, 0, 50)
         self.assertFalse(m.evaluate(2.0, c)[0])
 
 

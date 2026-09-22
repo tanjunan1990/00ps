@@ -241,6 +241,10 @@ def render_human(event):
 def _render_namespace(ns, detail):
     lines = []
     if ns == "memory":
+        cross = detail.get("cross_process", {})
+        if cross.get("qualified_pids"):
+            lines.append("%d bytes across %d processes in %d target lineage groups"
+                         % (cross["read_bytes"], cross["qualified_pids"], cross["target_groups"]))
         for tgt in detail.get("targets", []):
             lines.append(
                 "%-18s coverage %.3f  (%d of %d bytes, %d run(s))"
@@ -364,10 +368,14 @@ def _plain_what(event):
         )
 
     mem = ev.get("memory")
+    cross = (mem or {}).get("cross_process", {})
+    if cross.get("qualified_pids"):
+        out.append("read %s across %d processes in %d target lineage groups"
+                   % (_plain_bytes(cross["read_bytes"]), cross["qualified_pids"], cross["target_groups"]))
     if mem and mem.get("targets"):
         top = mem["targets"][0]
         out.append(
-            "read %d%% of the computer's memory (%s of %s) via %s"
+            "covered %d%% of the modeled target (%s of %s) via %s"
             % (round(top.get("coverage", 0) * 100),
                _plain_bytes(top.get("covered_bytes", 0)),
                _plain_bytes(top.get("extent_bytes", 0)),
@@ -409,6 +417,9 @@ def _plain_why(event):
         return ("it is reading straight through the computer's memory at full "
                 "speed, which is what copying all of it looks like -- normal "
                 "programs read small scattered pieces and stop")
+    if trig.get("rule") == "cross_process_memory_reads":
+        return ("successful memory reads crossed the byte, process and target-group "
+                "thresholds; legitimate diagnostic or security tools can do this too")
     hits = trig.get("namespaces", [])
     names = {"memory": "copied memory", "process": "swept the program list",
              "network": "dumped network connections"}

@@ -32,10 +32,9 @@ class TimedCoverage(object):
     seconds ago must stop counting.  An IntervalSet cannot un-merge, so the
     merged view is rebuilt from the surviving journal entries on evaluation.
 
-    A sequential reader appends contiguous runs, which coalesce into the
-    previous record.  A 4 GiB sequential dump therefore lands as a handful of
-    journal entries, not millions.  Only a random-offset reader can grow the
-    journal, and that is what ``max_records`` bounds.
+    Records coalesce only at identical timestamps so later reads cannot
+    refresh old bytes. Kernel batching reduces whole-machine event volume;
+    ``max_records`` bounds all journals, dropping oldest evidence on overflow.
     """
 
     def __init__(self, extent, extent_bytes, max_records, degraded=False):
@@ -64,9 +63,9 @@ class TimedCoverage(object):
 
     def _append(self, ts, lo, hi):
         journal = self._journal
-        if journal and journal[-1][2] == lo:
-            # Contiguous with the previous record: extend it in place and
-            # refresh its timestamp so the whole run ages as one unit.
+        if journal and journal[-1][0] == ts and journal[-1][2] == lo:
+            # Only merge at the same timestamp: newer reads must not keep
+            # older bytes alive outside the sliding window.
             journal[-1][0] = ts
             journal[-1][2] = hi
             return
@@ -101,17 +100,12 @@ class TimedCoverage(object):
 
 
 class MemoryEvidence(object):
-    """Physical-memory acquisition evidence for one lineage.
+    """Memory evidence for one lineage.
 
-    A hit is scored per-target, never aggregated: reading 40% of /dev/mem and
-    40% of /proc/kcore is not 80% of anything, and adding them would double
-    count the same physical bytes reached through two different doors.
-
-    Two independent things are measured per target.  ``TimedCoverage`` answers
-    "how much has been taken", which is the completeness rule and can only
-    speak late.  ``StreamTracker`` answers "is this on track to take
-    everything", which speaks within the first few megabytes.  They share the
-    same stream of reads and neither affects the other.
+    Modeled per-target coverage and whole-machine streaming are complemented
+    by successful reads across process targets. The latter counts distinct
+    virtual bytes per pid, not globally unique physical RAM, and does not
+    require an extent snapshot. Mapping attempts never enter that rule.
     """
 
     def __init__(self, extents, config):
@@ -122,6 +116,7 @@ class MemoryEvidence(object):
         self._labels = {}
         self._buckets = {}                 # key -> bucket id
         self.module_loads = deque(maxlen=64)
+        self._process_reads = {}  # pid -> (target lineage, raw successful coverage)
 
     def _target(self, bucket, target_pid):
         key = (bucket, target_pid if bucket == B_PIDMEM else 0)
@@ -180,6 +175,43 @@ class MemoryEvidence(object):
             return None
         return self._labels[key], detail
 
+    def record_process_read(self, ts, target_pid, target_root, off, length):
+        """Successful bytes, independent of a possibly unavailable maps snapshot.
+
+        Unknown target lineage is excluded conservatively. A changed lineage
+        resets the pid's evidence rather than mixing identities.
+        """
+        if target_pid <= 0 or target_root <= 0 or off < 0 or length <= 0:
+            return
+        entry = self._process_reads.get(target_pid)
+        if entry is None or entry[0] != target_root:
+            entry = (target_root, TimedCoverage(None, 1 << 64,
+                                               self._config.max_journal_records))
+            self._process_reads[target_pid] = entry
+        entry[1].record(ts, off, off + length)
+
+    def _cross_process(self, now, config):
+        targets = []
+        for pid, (group, cov) in list(self._process_reads.items()):
+            _, covered, runs = cov.evaluate(now, config.window_seconds)
+            if cov.empty:
+                del self._process_reads[pid]
+            if covered >= config.memory_cross_process_min_bytes_per_pid:
+                targets.append({"pid": pid, "target_root_pid": group,
+                                "read_bytes": covered, "runs": runs})
+        groups = len({t["target_root_pid"] for t in targets})
+        total = sum(t["read_bytes"] for t in targets)
+        hit = (len(targets) >= config.memory_cross_process_min_pids
+               and groups >= config.memory_cross_process_min_groups
+               and total >= config.memory_cross_process_min_total_bytes)
+        return {"hit": hit, "qualified_pids": len(targets),
+                "target_groups": groups, "read_bytes": total,
+                "targets": sorted(targets, key=lambda t: t["pid"]),
+                "min_pids": config.memory_cross_process_min_pids,
+                "min_groups": config.memory_cross_process_min_groups,
+                "min_bytes_per_pid": config.memory_cross_process_min_bytes_per_pid,
+                "min_total_bytes": config.memory_cross_process_min_total_bytes}
+
     def record_module_load(self, ts, pid, comm):
         self.module_loads.append({"ts": ts, "pid": pid, "comm": comm})
 
@@ -209,11 +241,14 @@ class MemoryEvidence(object):
                     "whole_machine": whole,
                 }
             )
-        if not targets:
+        cross_process = self._cross_process(now, config)
+        if not targets and not cross_process["qualified_pids"]:
             return False, None
+        hit = hit or cross_process["hit"]
         targets.sort(key=lambda t: t["coverage"], reverse=True)
         return hit, {
             "targets": targets,
+            "cross_process": cross_process,
             "threshold": config.memory_coverage_threshold,
             # Taking all of PHYSICAL memory is a different statement from
             # reading all of one process's. The engine weights them
@@ -228,7 +263,8 @@ class MemoryEvidence(object):
 
     @property
     def empty(self):
-        return all(c.empty for c in self._targets.values()) and not self.module_loads
+        return (all(c.empty for c in self._targets.values())
+                and not self._process_reads and not self.module_loads)
 
 
 class ProcessEvidence(object):
@@ -288,7 +324,7 @@ class ProcessEvidence(object):
         #   processes' environ/maps/fd, counts on its own regardless of how
         #   small a fraction of the process table it represents.
         broad_and_deep = (
-            breadth >= config.process_breadth_threshold and len(sensitive) >= 1
+            len(pids) >= 2 and breadth >= config.process_breadth_threshold and len(sensitive) >= 1
         )
         deep_enough = deep_pids >= config.process_deep_pids_threshold
         hit = broad_and_deep or deep_enough
