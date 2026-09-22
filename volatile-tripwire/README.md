@@ -1,825 +1,381 @@
 # volatile-tripwire
 
-A proof-of-concept anti-forensic tripwire for Ubuntu Linux. It detects **live
-acquisition of volatile data** — physical memory, the running process set, and
-network connection state — and fires a **non-destructive, log-only**
-notification when it sees it.
+A proof-of-concept Linux tripwire for acquisition-like access to live memory,
+process information and network connection state. eBPF probes gather observations;
+Python groups them by session and emits explainable JSONL records.
 
-Built with [bcc](https://github.com/iovisor/bcc): Python userspace, embedded C
-for the eBPF programs.
+**Log-only by default.** `--throttle` optionally applies an experimental CPU quota.
+This is neither a memory-imaging tool nor proof of malicious intent. It watches
+selected interfaces and has known false-positive and false-negative cases.
 
-```
-sudo python3 tripwire.py --foreground
-```
+Source-audited 2026-09-20. Application version `1.0.0`; event schema marker `3`.
 
-Everything it detects gets appended to **`/var/log/volatile-tripwire.log`**.
+- [Beginner lesson and professor Q&A](../docs/BEGINNER-GUIDE.md)
+- [Current project briefing](../docs/PROJECT-BRIEFING.md)
+- [Detailed source audit and unresolved limitations](../docs/SOURCE-AUDIT.md)
+- [Reported historical EC2 results](../docs/HISTORICAL-VALIDATION.md)
 
-```
-sudo python3 tripwire.py --tail          # pretty-printed
-sudo jq . /var/log/volatile-tripwire.log # raw JSONL
-```
+## Detection model
 
----
+The behavior rules do not match acquisition-tool names or command lines. The
+separate early tier checks executable identity against an allowlist.
 
-## Table of contents
-
-- [The detection model, in plain English](#the-detection-model-in-plain-english)
-- [Install](#install)
-- [Uninstall](#uninstall)
-- [Running it](#running-it)
-- [Reading the log](#reading-the-log)
-- [Configuration](#configuration)
-- [The rare-door allowlist](#the-rare-door-allowlist)
-- [The throttle (opt-in)](#the-throttle-opt-in)
-- [Plain-language output](#plain-language-output)
-- [Self-test](#self-test)
-- [Unit tests](#unit-tests)
-- [How it works](#how-it-works)
-- [Writing your own response hook](#writing-your-own-response-hook)
-- [Assumptions](#assumptions)
-- [Known limitations](#known-limitations)
-- [File map](#file-map)
-
----
-
-## The detection model, in plain English
-
-**The tool never looks at what program is running.** No process names, no tool
-signatures, no command-line matching. In a real deployment you do not know what
-the examiner will use, and any signature list is one `cp /usr/bin/dd
-/tmp/x` away from useless.
-
-What it looks for instead is the *shape* of acquisition:
-
-> **systematic, near-complete, read-only enumeration of a volatile namespace by
-> a single actor within a short time window.**
-
-There are only so many doors through which volatile data can leave a live host.
-The tool watches **the doors**, not the people walking through them.
-
-### Three namespaces, three questions
-
-| Namespace | The doors | The question asked |
+| Tier | Default trigger | Event name |
 |---|---|---|
-| **Physical memory** | `/dev/mem`, `/dev/crash`, `/proc/kcore`, `/proc/<pid>/mem` | Did one actor read *nearly all* of the target's real extent? |
-| **Running process set** | `/proc/<pid>/*` metadata | Did one actor read metadata for *nearly every process*, and did it read the *sensitive* parts? |
-| **Network connection state** | `/proc/net/{tcp,tcp6,udp,udp6,unix,raw}` **and** `sock_diag` netlink | Did one actor sweep *several protocol tables*, or issue a socket dump? |
+| `early` | Successful readable open of `/dev/mem`, `/dev/crash` or `/proc/kcore` by an executable not matched by the allowlist | `volatile_acquisition_suspected` |
+| `streaming` | Whole-machine target: ≥min(64 MiB, extent) unique bytes, ≤8 merged ranges, projected full-target time ≤60 s | `volatile_acquisition_in_progress` |
+| `confirmed` | Category weights total ≥2, evaluated on the default one-second tick | `volatile_acquisition_detected` |
 
-### Why "coverage" and not "did they open it"
+Early and streaming decisions run inline in Python event handling. This is
+asynchronous with the observed program; an early record is not guaranteed to
+arrive before its first read. Streaming run count measures the merged spatial
+coverage, not forward read order. It can flag a legitimate partial bulk reader.
+A gap strictly greater than 2 seconds resets streaming state on the next range.
 
-Opening `/proc/kcore` is not interesting. Lots of things do. **Reading 92% of
-it** is interesting, because nothing does that except acquisition.
+### Partial memory collection (2026-09-22)
 
-So for each memory target the tool measures a fraction:
+Coverage now defaults to **10%**, down from 80%. A separate cross-process rule
+also detects smaller targeted reads without any process reaching 10%. It uses
+successful read bytes, excludes the reader's own lineage and unknown target
+lineages, and requires all four gates in the table below. Target groups use the
+existing session-ancestry map; they approximate unrelatedness, not prove it.
+The rule logs with `trigger.rule = cross_process_memory_reads`, medium confidence,
+per-target byte evidence, normal cooldown and no response beyond logging.
+A debugger inspecting one process and its metadata stays quiet at default settings.
 
-```
-coverage = bytes read inside the target's real extent / size of that extent
-```
+[Signals, threshold rationale, false positives and Linux validation procedure](../docs/PARTIAL-MEMORY-DETECTION.md).
 
-The apparent file size is never used — it is meaningless for all four targets.
-Real extents come from `/proc/iomem` (physical RAM), `/proc/<pid>/maps` (a
-process's mapped memory), and, for `/proc/kcore`, from parsing its own ELF
-program headers. See [How it works](#how-it-works) for why kcore needs special
-handling.
+### Confirmed scoring
 
-### Why one actor means a whole process tree
+| Category | Hit rule | Weight |
+|---|---|---:|
+| Memory, any whole-machine target | Coverage ≥0.1 of its modeled real extent | 2 |
+| Memory, process target only | Coverage ≥0.1 of `/proc/<pid>/mem` mapped extent | 1 |
+| Memory, cross-process reads | ≥5 external PIDs, ≥3 known target lineage groups, ≥64 KiB distinct bytes/PID and ≥1 MiB total in 60 s | 2 |
+| Process | ≥2 PIDs and breadth ≥0.7 with ≥1 sensitive artifact, OR ≥20 deep PIDs | 1 |
+| Network | ≥2 distinct table types OR ≥1 observed SOCK_DIAG send attempt | 1 |
 
-Real live-response collection is a shell script driving short-lived child
-tools — `cat` here, a memory dumper there, something for the sockets. Each
-child lives milliseconds and, on its own, crosses no threshold at all. Counting
-per-pid would see four unrelated innocents and miss the collection entirely.
+Memory contributes once, even if multiple targets cross the threshold.
+`--sensitive` changes required weight to 1. A process-only sweep is normally
+silent; whole-machine memory coverage can fire alone. Early and streaming tiers
+are independent of the confirmed weight threshold.
 
-So all evidence is attributed to a **lineage root**: the nearest session-leader
-ancestor of whatever process did the work. One SSH login is one actor. One cron
-job is one actor. The kernel stamps the lineage root onto every event at the
-moment it happens, so a child that exits immediately is still counted.
+Process artifacts classified as routine: `stat`, `statm`, `status`, `cmdline`.
+Sensitive: `environ`, `maps`, `smaps`, `fd`, `exe`. Process metadata signals are
+successful opens or readlink attempts, not verified complete reads. Breadth uses
+`distinct touched PIDs / max(current live PIDs, touched PIDs, 1)`.
 
-### Why it takes two namespaces to fire
+Network tables: `tcp`, `tcp6`, `udp`, `udp6`, `unix`, `raw`, `raw6`, including
+recognized per-process procfs views. A first positive read marks a table even if
+partial. SOCK_DIAG sends count at entry; the dump flag is reported when observed
+but is not required to score a hit. Successful replies are not checked.
 
-By default the tool fires only when one lineage hits **two of the three**
-namespaces inside the window. Sweeping *across* namespaces is what live
-response looks like; a single-purpose monitoring agent stays in its lane. That
-choice trades some sensitivity for a much lower false-positive rate.
-
-`--sensitive` fires on a single namespace hit.
-
-### The false positive it is explicitly built to avoid
-
-A metrics collector reads `/proc/<pid>/stat` for every process on the box. That
-is 100% breadth. Firing on breadth alone would make every monitoring agent on
-Earth a detection.
-
-So breadth only counts when at least one **sensitive** artifact
-(`environ`, `maps`, `smaps`, `fd/`, `exe`) is in the mix — and a narrow but
-*deep* sweep, dozens of processes' `environ`, counts on its own no matter how
-small a fraction of the process table it is. `cmdline` is treated as routine,
-not sensitive, because plain `ps` reads it for everything.
-
----
+“Confirmed” means the rule was met. Confidence labels are policy labels, not
+calibrated probabilities or proof that an image was saved.
 
 ## Install
 
-### Prerequisites
+Target: Ubuntu x86-64 with root, bcc and compatible kernel tracing support.
+The earlier project notes report testing on EC2 kernel `6.17.0-1017-aws`.
+The 2026-09-20 review did not repeat Linux integration tests.
 
-- Ubuntu (tested target: Ubuntu on EC2), x86_64
-- Root
-- A kernel with `CONFIG_FTRACE_SYSCALLS` (every stock Ubuntu kernel has it)
-- Kernel headers matching the running kernel, **or** BTF at
-  `/sys/kernel/btf/vmlinux`
-
-### bcc / bpfcc
+Install dependencies on the target host:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y bpfcc-tools python3-bpfcc libbpfcc \
-                        linux-headers-$(uname -r)
-```
-
-On EC2, Ubuntu's AWS-tuned kernel sometimes needs the metapackage instead:
-
-```bash
-sudo apt-get install -y linux-headers-aws
-```
-
-Verify the install before running anything else:
-
-```bash
+sudo apt-get install -y bpfcc-tools python3-bpfcc libbpfcc linux-headers-$(uname -r)
 python3 -c "import bcc; print('bcc ok', bcc.__file__)"
-sudo python3 /usr/share/bcc/tools/execsnoop   # ctrl-c after a second
 ```
 
-> **Virtualenv warning.** `python3-bpfcc` installs into the *system* Python's
-> `dist-packages`. If you run the tripwire inside a virtualenv it will not find
-> `bcc` unless the venv was created with `--system-site-packages`. Simplest fix:
-> do not use a venv.
+The startup check accepts matching kernel headers or `/sys/kernel/btf/vmlinux`,
+but BTF presence alone does not prove this bcc build can compile the source.
+Use the system Python that can import `bcc`; an isolated virtualenv may not see
+Ubuntu's `python3-bpfcc` package.
 
-### Installing it
+### From source
 
-Three ways, depending on what you want.
-
-#### 1. As a Debian package (recommended)
-
-This is what makes it a real system tool: `apt` owns the files, the bcc
-dependency is *declared* rather than documented, `apt remove` cleans up after
-itself, and your config in `/etc` is a registered conffile that survives
-upgrades.
+Run inside the directory containing `tripwire.py`:
 
 ```bash
-cd volatile-tripwire
-./packaging/build-deb.sh                          # build it on the target box
-sudo apt install ./volatile-tripwire_1.0.0_all.deb
+python3 tripwire.py --show-config
+sudo python3 tripwire.py --show-extents
+sudo python3 tripwire.py --foreground --plain
 ```
 
-You then have a `volatile-tripwire` command on `PATH`, a systemd unit, and
-logrotate wired up:
-
-```bash
-sudo volatile-tripwire --show-extents     # check the memory maths first
-sudo volatile-tripwire --foreground
-sudo systemctl enable --now volatile-tripwire
-sudo volatile-tripwire --tail
-```
-
-The package deliberately does **not** start the service on install — it runs as
-root and loads eBPF programs, so that is your decision to make, not the
-installer's.
-
-#### 2. With the installer script
-
-Same result without building a package. Installs dependencies, puts the code in
-`/opt/volatile-tripwire`, links the command into `/usr/local/bin`, installs the
-systemd unit and logrotate config, and finishes by checking the extent maths on
-your kernel.
+### Installer script
 
 ```bash
 sudo ./install.sh
-sudo ./install.sh --uninstall    # removes everything except config and logfile
 ```
 
-> The `.deb` installs the command to `/usr/bin` and `install.sh` uses
-> `/usr/local/bin`. That is deliberate: `/usr/local` is reserved for what the
-> administrator installs by hand, which is exactly what `install.sh` is.
+Installs dependencies, source, a command symlink, config, service unit and
+logrotate configuration. `--no-deps` skips package installation but still checks
+that bcc imports. The script preserves an existing config and does not start
+the service automatically.
 
-#### 3. Straight from the source directory
+### Debian package
 
-No install step at all. Everything works in place.
+Build on Debian/Ubuntu with `dpkg-deb`:
 
 ```bash
-sudo python3 tripwire.py --show-extents
-sudo python3 tripwire.py --foreground
+./packaging/build-deb.sh
+sudo apt install ./volatile-tripwire_1.0.0_all.deb
 ```
 
-### What gets installed where
+The package also leaves starting the service to the operator.
 
-| Path | What |
-|---|---|
-| `/opt/volatile-tripwire/` | the code |
-| `/usr/bin/volatile-tripwire` (deb) or `/usr/local/bin/…` (install.sh) | the command |
-| `/etc/volatile-tripwire/tripwire.conf` | config, preserved across upgrades |
-| `/lib/systemd/system/volatile-tripwire.service` | the service unit |
-| `/etc/logrotate.d/volatile-tripwire` | weekly rotation, 52 kept, compressed |
-| `/var/log/volatile-tripwire.log` | the evidence. Never removed by uninstall or purge |
+| Item | Installer script | Debian package |
+|---|---|---|
+| Code | `/opt/volatile-tripwire/` | Same |
+| Command | `/usr/local/bin/volatile-tripwire` | `/usr/bin/volatile-tripwire` |
+| Config | `/etc/volatile-tripwire/tripwire.conf` | Same, registered conffile |
+| Service | `/etc/systemd/system/volatile-tripwire.service` | `/lib/systemd/system/volatile-tripwire.service` |
+| README | `/opt/volatile-tripwire/README.md` | `/usr/share/doc/volatile-tripwire/README.md` |
+| Rotation | `/etc/logrotate.d/volatile-tripwire` | Same |
 
-The service unit is **not** hardened with `ProtectProc=`, `ProcSubset=` or
-`PrivateTmp=`. Every one of those hides exactly the interfaces this tool exists
-to watch — it would blind the detector silently rather than fail loudly, which
-is the worst possible outcome for a tripwire.
+The package service's Documentation field still points to the installer README
+location; repository documentation links are intended for the source checkout.
 
-Logrotate sends `SIGHUP` and the tool reopens its logfile. `copytruncate` is
-deliberately not used: it loses anything written between the copy and the
-truncate, and losing a detection record is the one failure this design will not
-accept.
-
----
-
-## Running it
+## Run and read reports
 
 ```bash
-sudo python3 tripwire.py --foreground
+sudo python3 tripwire.py --foreground --plain
+sudo python3 tripwire.py --tail
+sudo jq . /var/log/volatile-tripwire.log
 ```
 
-The startup banner prints the logfile path and the exact command to read it.
-Leave it running; `ctrl-c` to stop.
+The default logfile is `/var/log/volatile-tripwire.log`. Each record is appended,
+flushed and fsynced; file mode is set to 0600. It remains mutable by root.
 
-### Flags
+**Config is not auto-discovered.** Direct invocation uses defaults unless you
+pass `--config`. To use the installed configuration interactively:
 
-| Flag | Meaning |
-|---|---|
-| `-c, --config PATH` | JSON config file (see `tripwire.conf.example`) |
-| `-l, --logfile PATH` | Where event records go (default `/var/log/volatile-tripwire.log`) |
-| `-w, --window SECONDS` | Sliding burst window (default 60) |
-| `--sensitive` | Fire on a **single** namespace hit instead of 2 of 3 |
-| `-f, --foreground` | Also echo fires to stdout |
-| `--tail` | Pretty-print the logfile and exit |
-| `--show-extents` | Print computed memory extents and exit (no eBPF) |
-| `--show-config` | Print effective config with rationale and exit |
-| `--verbose` | Dump BPF compiler output on a load failure |
-| `--plain` | Show detections in plain language instead of the technical view (display only — the logfile is unchanged) |
-| `--throttle` | Also slow down an unrecognised program that opens a rare memory door. **Off by default** — the one feature that interferes rather than only observing |
-| `--hash BINARY` | Print a ready-to-paste allowlist entry for a binary and exit |
-| `--version` | Print the version and exit |
+```bash
+sudo volatile-tripwire --config /etc/volatile-tripwire/tripwire.conf --foreground
+```
 
-**`--foreground` does not mean "do not daemonize"** — the tool never
-daemonizes, it always runs in the foreground. The flag only adds the stdout
-echo. To run it as a background service use `systemd`, `nohup` or `tmux`.
-
-### Running it as a service
+The installed service already passes that configuration path and `--foreground`:
 
 ```bash
 sudo systemctl enable --now volatile-tripwire
 sudo systemctl status volatile-tripwire
-sudo journalctl -u volatile-tripwire -f        # startup banner and warnings
+sudo journalctl -u volatile-tripwire -f
 ```
 
-The unit starts early (`Before=sysinit.target`), because the tool cannot score
-reads that happened before it was watching — the sooner it is up, the smaller
-its blind window.
+The journal includes detections, startup messages and warnings. Run a single
+instance for a demo. Logrotate requests SIGHUP to reopen the logfile; it rotates
+weekly and keeps 52 archives. SIGHUP does not reload configuration.
 
----
+| Flag | Meaning |
+|---|---|
+| `-c, --config PATH` | Load JSON configuration explicitly |
+| `-l, --logfile PATH` | Override logfile path |
+| `-w, --window SECONDS` | Set evidence window; default 60 |
+| `--sensitive` | Required confirmed weight 1 instead of 2 |
+| `-f, --foreground` | Echo detections; the application never daemonizes |
+| `--plain` | Simplify display; JSON records stay unchanged |
+| `--tail` | Render existing log and exit; does not follow new entries |
+| `--show-extents` | Print modeled memory ranges; requires root, loads no BPF |
+| `--show-config` | Print effective configuration and rationale |
+| `--hash BINARY` | Print an allowlist entry; does not save it |
+| `--throttle` | Enable experimental CPU response to rare opens |
+| `--verbose` | Enable additional BPF diagnostics |
+| `--version` | Print application version |
 
-## Reading the log
-
-The logfile is **strict JSONL**: one JSON object per line, one line per fire.
-
-```bash
-sudo python3 tripwire.py --tail            # human-readable rendering
-sudo cat /var/log/volatile-tripwire.log    # raw
-sudo jq . /var/log/volatile-tripwire.log   # raw, formatted
-sudo jq -r '.trigger.reasons[]' /var/log/volatile-tripwire.log   # just the why
-```
-
-A rendered record looks like this:
-
-```
-========================================================================
-VOLATILE ACQUISITION DETECTED  2026-09-15T07:39:00.918411Z
-========================================================================
-  namespaces hit : memory, process, network  (3 of 2 required)
-  actor lineage  : pid 4127  bash
-                   -bash
-  worked by      : 4 process(es) in this lineage
-                     pid 4205    insmod           -                      1 event(s)
-                     pid 4201    netcollect       network                7 event(s)
-                     pid 4200    walker           process                1744 event(s)
-                     pid 4193    dumper           memory                 3 event(s)
-  HIT memory:
-        /proc/kcore        coverage 0.998  (4118798336 of 4127195136 bytes, 3 run(s))
-  HIT process:
-        breadth 0.982  (218 of 222 live pids)
-        deep pids 218   sensitive artifacts: environ, exe, fd, maps, smaps
-        routine artifacts: cmdline, stat, status
-  HIT network:
-        /proc/net tables read: raw, tcp, tcp6, udp, udp6, unix
-        sock_diag dumps: 1 (1 with NLM_F_DUMP confirmed)
-  supplementary (weak, not scored):
-        kernel module load by pid 4205 (insmod) -- LKM acquisition cannot be seen by read coverage
-========================================================================
-```
-
-Each JSON record contains:
-
-- `timestamp`, `epoch`
-- `trigger` — which namespaces hit, how many were required, and a
-  human-readable `reasons` array naming the metrics that crossed threshold
-- `actor` — `root_pid`, `root_comm`, `root_cmdline` (if still available), and
-  `leaves`: **every** process in the lineage that contributed inside the
-  window, each with the namespaces it touched and how many events it produced.
-  A collector is a script driving several short-lived children, so naming only
-  whichever acted last would tell you almost nothing — and would often name the
-  least interesting one
-- `evidence` — full per-namespace detail: per-target coverage fractions and
-  extent sizes, pids touched and artifact classes, tables read, sock_diag
-  dumps, and any supplementary module loads
-- `detector` — the complete threshold set in force at the time, so a record is
-  interpretable later without knowing how the tool was configured
-
-The logfile is created mode `0600`.
-
----
+The plain renderer sometimes overstates evidence, including calling a
+process-memory target “the computer's memory.” Consult `evidence` and the source
+audit when explaining precise results.
 
 ## Configuration
 
 ```bash
 cp tripwire.conf.example tripwire.conf
-sudo python3 tripwire.py --config tripwire.conf
-sudo python3 tripwire.py --show-config      # effective values + rationale
+python3 tripwire.py --config tripwire.conf --show-config
+sudo python3 tripwire.py --config tripwire.conf --foreground
 ```
 
-Unknown keys are a hard error rather than a silent no-op, so a typo cannot
-leave you running on a default you believe you changed. Keys beginning with
-`_` are treated as comments.
+Keys starting `_` are comments and can stay. Unknown keys are rejected. Validation
+is partial rather than a complete schema; use sensible finite positive values.
 
-| Key | Default | Why |
+| Key | Default | Meaning |
 |---|---|---|
-| `window_seconds` | `60.0` | Long enough to span a scripted collection sequence (dump memory, walk `/proc`, read the tables); short enough that unrelated routine activity does not accumulate into a hit. |
-| `eval_interval_seconds` | `1.0` | Evaluation tick. Bounds detection latency; cheap, because evaluation is arithmetic over small structures. |
-| `memory_coverage_threshold` | `0.8` | Acquisition takes *everything*. Partial memory reads are normal — debuggers, profilers, crash handlers. 0.8 leaves room for the unreadable holes and reserved regions real dumpers skip. |
-| `process_breadth_threshold` | `0.7` | A collector enumerates nearly the whole process table. 0.7 tolerates processes starting or exiting mid-sweep. |
-| `process_deep_pids_threshold` | `20` | Processes whose *sensitive* artifacts were read — enough on its own, because reading `environ`/`maps`/`fd` across dozens of processes has no routine explanation. Well above what a debugger or a single `ps` touches. |
-| `network_tables_threshold` | `2` | Reading one table is routine (a health check reads `/proc/net/tcp`). Several protocol families in a burst is enumeration. A `sock_diag` dump counts on its own. |
-| `trigger_namespaces_required` | `2` | Cross-namespace sweeping is the live-response signature, and is what a single-purpose agent does not do. `--sensitive` sets this to 1. |
-| `refire_cooldown_seconds` | `null` (= window) | Without it, a collector running for ten minutes writes hundreds of near-identical records. |
-| `logfile` | `/var/log/volatile-tripwire.log` | |
-| `max_journal_records` | `20000` | Cap on retained coverage records per (lineage, target). Sequential readers coalesce to a handful. On overflow the **oldest** are dropped, which can only ever *under*-report coverage. |
-| `lineage_idle_gc_seconds` | `300.0` | Forget quiet lineages, bounding memory on a long-running sensor. |
-| `rare_door_allowlist` | `[]` | Programs permitted to open `/dev/mem`, `/dev/crash` or `/proc/kcore`, as `{path, sha256}`. These three only — an allowlist for `/proc` or the network tables would be endless. |
-| `flag_unallowlisted_rare_door` | `true` | Whether opening a rare door without being allowlisted is itself suspicious, regardless of how much was read. Justified because essentially nothing legitimate opens these three. |
-| `throttle_cpu_percent` | `5.0` | CPU cap applied to an unrecognised actor. Only used with `--throttle`. |
-| `throttle_duration_seconds` | `30.0` | How long a throttle lasts before automatic release, so a mistake self-corrects. |
+| `window_seconds` | 60.0 | Intended evidence horizon; whole-machine kernel batching timestamps remain approximate |
+| `eval_interval_seconds` | 1.0 | Periodic confirmed evaluation and throttle expiry |
+| `memory_coverage_threshold` | 0.1 | Per-target modeled coverage threshold |
+| `memory_cross_process_min_pids` | 5 | Qualifying external target PIDs |
+| `memory_cross_process_min_groups` | 3 | Known target lineage groups |
+| `memory_cross_process_min_bytes_per_pid` | 65536 | Distinct successful read bytes per PID |
+| `memory_cross_process_min_total_bytes` | 1048576 | Sum across qualifying PIDs |
+| `process_breadth_threshold` | 0.7 | Broad process inspection fraction |
+| `process_deep_pids_threshold` | 20 | Sensitive-artifact PID count alternative |
+| `network_tables_threshold` | 2 | Distinct table types for network hit |
+| `trigger_namespaces_required` | 2 | Required confirmed weight, despite the legacy key name |
+| `memory_whole_machine_weight` | 2 | Weight of a whole-machine memory hit |
+| `enable_trajectory_tier` | true | Enable streaming; disabling does not disable early warnings |
+| `trajectory_floor_bytes` | 67108864 | 64 MiB, capped to target extent |
+| `trajectory_max_runs` | 8 | Maximum merged disjoint ranges |
+| `trajectory_projection_seconds` | null → window | Maximum projected full-target duration |
+| `trajectory_gap_seconds` | 2.0 | A larger gap resets burst on next range |
+| `refire_cooldown_seconds` | null → window | Confirmed per-actor and streaming per-actor/target suppression |
+| `logfile` | `/var/log/volatile-tripwire.log` | JSONL destination |
+| `max_journal_records` | 20000 | Per-target journal cap; oldest records dropped on overflow |
+| `lineage_idle_gc_seconds` | 300.0 | Intended idle cleanup delay; retained dump/module state can prevent cleanup |
+| `rare_door_allowlist` | [] | Pinned `{path, sha256}` or weaker path-only entries |
+| `flag_unallowlisted_rare_door` | true | Early checks; false also skips throttle application |
+| `throttle_cpu_percent` | 5.0 | Shared fraction of one CPU; implementation minimum quota is 1% |
+| `throttle_duration_seconds` | 30.0 | Intended release interval, enforced by Python |
 
----
+To disable the early and streaming tiers, disable both `flag_unallowlisted_rare_door` and
+`enable_trajectory_tier`; coverage and cross-process rules still run. Set `memory_whole_machine_weight` to 1 separately if
+reproducing the old flat confirmed count.
 
-## The rare-door allowlist
+Some embedded `--show-config` rationale strings retain older, stronger claims.
+The behavior and limitations above take precedence over that explanatory prose.
 
-Three of the watched interfaces are different in kind from the rest:
-
-```
-/dev/mem      /dev/crash      /proc/kcore
-```
-
-On a normal system **essentially nothing opens these.** They are fire exits —
-always present, almost never used. That rarity makes a question viable here
-that would be hopeless for `/proc` or the network tables, where dozens of
-legitimate tools are active: *do I recognise this program?*
-
-So for these three only, the tool can hold an allowlist. Anything opening one
-of them that is not on it is flagged **immediately, at the moment of opening**,
-before a single byte has been read — well ahead of the 80% completeness rule.
-
-```bash
-sudo volatile-tripwire --hash /usr/bin/some-tool
-```
-
-That prints an entry to paste into `rare_door_allowlist` in your config:
-
-```json
-{
-  "path": "/usr/bin/some-tool",
-  "sha256": "a97c50d34f912a5ada...",
-  "comment": "added 2026-09-16"
-}
-```
-
-**Both the path and the hash must match**, because each alone is defeated:
-
-| Checking only | Defeated by |
-|---|---|
-| the hash | copying the trusted binary elsewhere and running it from there |
-| the path | overwriting the file at that path with something else |
-
-Identity comes from `/proc/<pid>/exe` — the kernel's own record of which file
-is executing, which the process cannot forge. Not the process name, not the
-command line; both are attacker-controlled.
-
-An executable that cannot be identified **fails closed**: something
-unidentifiable opening `/dev/mem` is more suspicious, not less.
-
-Being allowlisted exempts a program from this early flag **only**. It is still
-measured against the completeness rule like anything else.
-
-To disable the whole mechanism, set `flag_unallowlisted_rare_door: false` — the
-tool then behaves exactly as it did before this feature existed.
-
----
-
-## The throttle (opt-in)
-
-With `--throttle`, an unrecognised program that opens a rare door is capped to
-a small share of one CPU for 30 seconds. Measured against real AVML:
-
-```
-baseline:            9.19 seconds
-with --throttle:    33.77 seconds
-```
-
-**This is off unless you ask for it.** The tool's principle is that it observes
-and does not interfere; a throttle interferes, gently and reversibly, so it
-requires an explicit flag and the startup banner states which mode is active.
-
-### Why a CPU quota, and not something in the kernel
-
-The obvious approach — make the kernel delay or refuse the read — does not
-work, and finding that out is worth recording:
-
-- **eBPF cannot delay anything, on any kernel.** There is no sleep helper;
-  programs must terminate promptly. That is the verifier's core guarantee, not
-  a setting.
-- **Refusing the read needs BPF-LSM.** On Ubuntu's kernel `CONFIG_BPF_LSM=y`
-  but `bpf` is *not in the active LSM stack*, so LSM programs **load, attach,
-  report success, and are never called.** A silent no-op is worse than an
-  error. Enabling it needs a kernel boot parameter and a reboot.
-- **Truncating the byte count** needs `bpf_override_return`, which only works
-  on error-injectable functions. The native 64-bit read entry points are not.
-
-What does work is a cgroup v2 CPU quota, because memory dumping is a `memcpy`
-and therefore CPU-bound.
-
-### Throttle first, verify second
-
-Hashing an executable takes milliseconds; reacting to the open takes ~0.08 ms,
-against a dump that completes in ~390 ms. Verifying first would let an
-unrecognised actor run at full speed during the check. So the actor is capped
-at once, identified, and released immediately if allowlisted — a recognised
-tool loses a few milliseconds.
-
-### What it is not
-
-**Not containment.** The actor is root: they can read `/proc/self/cgroup`, find
-the quota, and move out of it. The honest claim is that it raises the cost and
-buys time to observe.
-
-It is also weakest where the work is I/O-bound — 3.7× against AVML, which
-spends much of its time writing to disk, versus 24× against pure memory
-reading. You can only throttle the part that is CPU-bound.
-
-Safety rails: refuses PID 1, kernel threads and the tool itself; expires
-automatically; releases everything on exit.
-
----
-
-## Plain-language output
+## Allowlist and optional throttle
 
 ```bash
-sudo volatile-tripwire --foreground --plain
-sudo volatile-tripwire --tail --plain
+volatile-tripwire --hash /absolute/path/to/approved-binary
 ```
 
-```
-[EARLY WARNING] Something is reading this computer's memory
-  When: 2026-09-16T10:19:01Z
-  Who:  program "avml" (PID 123209)
-     running: /home/ubuntu/avml-test/avml
-     started from an interactive shell session
-  What: opened /proc/kcore, the direct window onto the computer's memory
-  Why flagged: almost nothing on a normal computer opens this, and this
-               program is not on the approved list
-  Confidence:  high  (an early warning -- it may not have taken much yet)
-  Action taken: none -- recorded only
-```
+Paste the generated object into `rare_door_allowlist` and explicitly load the
+config. The resolver hashes `/proc/<leaf>/exe`. Pinned entries require path and
+hash; path-only entries warn but are accepted. Identity failure produces an early
+warning rather than a match. Allowlisting exempts only the early tier.
 
-**The logfile format is unchanged.** This is purely a display mode; the JSONL
-log remains the evidence trail.
+With `--throttle`, the observed leaf is moved into a shared cgroup **before**
+hashing, then released immediately if matched. At defaults, `cpu.max` is
+`5000 100000`, a shared budget of 5% of one CPU. The CPU quota does not directly
+limit disk or network throughput and does not prevent acquisition.
 
----
+The detector attempts restoration after 30 seconds and on orderly shutdown.
+A crash/SIGKILL can leave the quota active indefinitely; descendant membership and
+failed restores are not fully handled. The quota is not an independently expiring
+lease and a restarted service does not recover old timers. See the audit before
+using this experimental option. If setup fails, detection continues with a warning
+and throttling disabled.
 
-## Self-test
+## How the implementation works
 
-> **This is plumbing validation, not tuning.** It proves the eBPF machinery and
-> the coverage accounting work end to end. It proves nothing about false
-> positive or false negative rates against real tooling, and **the detector
-> contains no reference to it whatsoever** — there is a unit test that enforces
-> exactly that (`TestNoSelfTestCoupling`).
+`tripwire.py` loads config, models memory extents, constructs log/identity/response
+objects, compiles C through bcc, attaches setsid, seeds lineage and polls a perf
+buffer. Missing syscall probes and degraded memory models are reported at startup.
 
-In terminal 1:
+`probes.c` classifies supplied absolute paths into `(TGID, FD)` map entries.
+It accounts for positive returns from `read`, `readv`, `pread64`, `preadv`,
+`splice`, `sendfile64`, and `copy_file_range`; `lseek` updates its shadow offset.
+Whole-machine reads are batched around 4 MiB. Process-memory reads emit on each
+positive syscall return, including small reads without an explicit close. Events
+include the known target lineage. mmap requests remain separate entry events and
+do not count toward the cross-process rule.
+35 tracepoints are declared, plus the separately attached setsid return probe.
 
-```bash
-sudo python3 tripwire.py --foreground
-```
+Python merges intervals per actor/target, applies streaming arithmetic inline,
+and periodically scores memory/process/network evidence. Known extents clip
+ranges to meaningful offsets. Physical RAM comes from `/proc/iomem`; process
+maps are captured on the first handled memory event. kcore's ELF64 segments are
+matched to RAM under a candidate direct-map translation. If no model explains
+≥90% of RAM, the fallback counts offsets against RAM and may over-report.
 
-In terminal 2:
+Lineage is seeded from procfs session ancestry, inherited on fork, changed on
+successful setsid and removed on process exit. Names can be unavailable if the
+root exits before its first report. This is session grouping, not user identity.
 
-```bash
-sudo ./selftest.sh              # cheap: self-mem, proc, net   (~10 seconds)
-sudo ./selftest.sh --full       # also reads ALL of kcore's RAM extent
-```
+Response hooks provide JSONL and optional stdout output. `MultiHook` reports and
+isolates hook failures. A custom hook implements `fire(event)` and can be wired
+into `main`; keep external delivery off the callback's critical path if latency
+matters. No external notification integration is shipped.
 
-`selftest.sh` runs each probe as a **separate short-lived child process** under
-one shell. That is deliberate: the thing being validated is not just the
-interval arithmetic but the *lineage attribution* path. If attribution were
-broken, each child would score below every threshold alone and nothing would
-fire — which is exactly the failure this shape catches.
+## Validation and self-test
 
-Expect one record whose `actor.root_pid` is the `selftest.sh` shell, not any of
-the children.
-
-Individual probes can be run directly:
-
-```bash
-sudo python3 selftest.py mem-kcore --fraction 1.0
-sudo python3 selftest.py mem-self
-sudo python3 selftest.py proc
-sudo python3 selftest.py net
-```
-
-Everything the self-test does is read-only. It modifies nothing, signals
-nothing, and loads no modules.
-
-### If nothing fires
-
-1. The tripwire must be running **before** the self-test starts. It cannot
-   score reads it never saw.
-2. The cheap run does `mem-self`, whose extent is small; if the process's
-   mappings changed mid-read, coverage can land under 0.8. Try `--full`.
-3. Check the banner for a `DEGRADED` warning or a list of dropped probes.
-4. Try `--sensitive` to confirm individual namespaces are scoring at all.
-
----
-
-## Unit tests
-
-The pure-logic half — interval merging, the kcore extent derivation, and every
-scoring rule — is tested without root, eBPF, or even Linux:
+Pure logic, runnable without root or Linux:
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-These include the false-positive cases the thresholds exist to exclude (a
-`stat`-only metrics collector, `ps aux`, a debugger on one process), and a
-structural test asserting the detector never mentions the self-test or matches
-on any tool name.
+**96 existing tests passed** during the historical 2026-09-20 review.
+The partial-memory change adds portable regression tests and a compiled C helper test. They do not prove Linux
+probe correctness, production accuracy or universal absence of false positives.
 
----
+On the intended Ubuntu host, start the detector first, then in a second terminal:
 
-## How it works
-
-### Bucket classification at `open()`
-
-Path strings are expensive to match, and a read-path string comparison on every
-`read()` on the system would be absurd. So a file is classified **once**, at
-`open()`, into a namespace bucket, and the result is cached in a
-`(tgid, fd) -> {bucket, target, position}` map. Reads are then pre-tagged.
-
-Classification is a bounded prefix match in eBPF, plus a `/proc/<digits>/…`
-parse. `/proc/self/` and `/proc/thread-self/` resolve to the calling tgid.
-
-### Read accounting
-
-The syscall **exit** return value is used everywhere — never the requested
-count, which would inflate coverage on every short read.
-
-| Syscall | Interval recorded |
-|---|---|
-| `read`, `readv` | `[pos, pos + ret)`, then `pos += ret` |
-| `pread64`, `preadv` | `[off, off + ret)`, `pos` untouched |
-| `lseek` | sets `pos` to the return value (so `SEEK_CUR`/`SEEK_END` are free) |
-| `mmap` | `[offset, offset + length)` — see limitations |
-
-`/proc/<pid>/exe` and `/proc/<pid>/fd/N` are read via `readlink`, not `open`, so
-those are probed separately. Without that, an `ls -l` sweep of every
-`/proc/<pid>/exe` would be invisible.
-
-### Kernel-side coalescing
-
-A 4 GiB sequential dump in 4 KiB reads is one million syscalls. Emitting one
-perf event each would drown the ring buffer. Contiguous reads are therefore
-merged **in the kernel** into runs and flushed every 4 MiB, turning a million
-events into about a thousand. Userspace coalesces further.
-
-If the kernel does drop perf samples anyway, the tool says so explicitly on
-exit — a drop means coverage was *under*-counted, so a miss becomes possible,
-and that is not something to swallow silently.
-
-### Interval merging
-
-Coverage is a merged, sorted, non-overlapping byte-interval set per
-`(lineage, target)`. Adjacent intervals coalesce, so `[0,100)` then `[100,200)`
-becomes one interval of 200 — not two. Re-reading the same bytes adds nothing.
-Order is irrelevant, so `pread` at descending offsets works identically to a
-sequential walk.
-
-Every interval is clamped to the target's countable extent before counting, so
-the numerator can never outrun the denominator no matter what an actor reads.
-
-### The `/proc/kcore` problem
-
-This is the part most likely to be got quietly wrong, so it is worth stating.
-
-`/proc/kcore` exposes the whole kernel *virtual* address space. It is enormous
-and almost entirely sparse — most of it is unbacked and reads as zero.
-Measuring coverage against kcore's apparent size produces a number that means
-nothing at all.
-
-Worse, the obvious fix — "find the biggest `PT_LOAD` segment, that must be
-RAM" — is also wrong: on x86_64 the **vmalloc** region is a 32 TiB window and
-dwarfs the direct map.
-
-What the tool does instead:
-
-1. Parse kcore's own ELF64 program headers.
-2. The kernel direct map is a 1:1 mapping of physical memory, so for a
-   direct-map segment, `virtual = physical + K` for one constant `K`
-   (`PAGE_OFFSET`). KASLR randomises `K`, so it must not be hardcoded.
-3. Recover `K` from the data: each (segment, RAM range) pair is a hypothesis.
-   Score each by how much physical RAM it explains, counting **only segments
-   that land essentially entirely inside System RAM**. A direct-map segment
-   does, by construction. vmalloc, vmemmap and kernel text never can — which is
-   why a 32 TiB blanket cannot win by simply covering everything.
-4. Translate the RAM ranges into kcore file offsets through the winning
-   hypothesis. That set is the countable extent.
-
-The results are what you want:
-
-- Reads of vmalloc, vmemmap or kernel text contribute **zero to both numerator
-  and denominator**.
-- A tool reading kcore end to end still scores ≈ 1.0.
-- A tool poking around only in vmalloc scores ≈ 0.
-
-If no hypothesis explains at least 90% of RAM, the tool refuses to guess: it
-prints a loud `DEGRADED` warning at startup, falls back to
-`all bytes read / total RAM` for kcore only, and flags every affected record.
-A wrong model is worse than an admitted unknown.
-
-### Lineage tracking
-
-| Event | Action |
-|---|---|
-| startup | Userspace walks `/proc` and seeds `pid -> root` for every live pid, resolving each root by following ppids to the nearest session leader |
-| `sched_process_fork` | `map[child] = map[parent] ?: parent` |
-| `sched_process_exec` | root unchanged |
-| `ksys_setsid` (kretprobe) | `map[pid] = pid` — a new session starts a new lineage |
-| `sched_process_exit` | entry removed |
-
-The `setsid` hook matters: without it a fresh SSH login forked from the
-long-lived `sshd` master would inherit `sshd`'s root, merging every concurrent
-login into one actor. If the symbol is missing on your kernel, the tool warns
-and keeps going with degraded attribution rather than refusing to start.
-
-### Kernel module loads
-
-`init_module` / `finit_module` are recorded as **weak supplementary evidence**
-and shown in the record, but they are deliberately *not* enough to constitute a
-namespace hit. See the LKM blind spot below.
-
----
-
-## Writing your own response hook
-
-The response is pluggable and the interface is one method:
-
-```python
-from tripwire.response import ResponseHook
-
-class MyHook(ResponseHook):
-    def fire(self, event):
-        # `event` is the same dict that gets serialised to the logfile.
-        requests.post("https://siem.internal/alert", json=event)
+```bash
+sudo setsid bash ./selftest.sh              # self memory, processes, network
+sudo setsid bash ./selftest.sh --full       # kcore, processes, network
+sudo setsid bash ./selftest.sh --memory-only
 ```
 
-Wire it in beside `JsonlLogHook` in `main()` in `tripwire.py`. A hook that
-raises is caught, reported on stderr, and the other hooks still run — one bad
-hook cannot take the sensor down.
+A fresh session makes attribution easier to inspect. Expect related helpers to
+share a root; do **not** require the script's PID to be root unless it is the
+session leader. Multiple warning tiers are expected, especially for `--full`.
+A memory-only confirmed hit does not establish cross-helper correlation. Records
+are snapshots: later helpers may not appear in an earlier alert during cooldown.
+The shell driver retains legacy “ONE record” messaging and continues after child
+errors, so inspect child exit messages and actual records.
 
-**The contract is that `fire()` observes and reports.** It does not kill
-processes, unmount volumes, wipe keys, or interfere with the machine or with an
-examiner's work. This is a detection PoC. Nothing in it is destructive and
-nothing in it should be made destructive.
-
----
-
-## Assumptions
-
-- Root, on Ubuntu x86_64, with bcc and matching kernel headers (or BTF).
-- The examiner's tooling runs on the host itself, in userspace, through the
-  documented kernel interfaces.
-- **The tripwire starts before the acquisition does.** It cannot score reads it
-  never saw.
-- The host is not already compromised below the level this tool operates at.
-
----
+Individual probes: `sudo python3 selftest.py mem-kcore --fraction 1.0`,
+`mem-self`, `proc`, `net`. They read data and issue queries without saving a memory
+image. Observation and testing still consume resources and change live state.
 
 ## Known limitations
 
-These are stated here rather than hidden, because a tripwire whose gaps you do
-not know is worse than no tripwire.
+- Selected absolute paths only; aliases, relative paths and alternative memory
+  APIs are not fully covered. Kernel-module acquisition is not detected by read
+  coverage. Module attempts only appear as supplementary confirmed evidence.
+- Descriptor inheritance, duplication, passing and implicit-close cleanup are
+  incomplete; stale entries and shared-position races can distort accounting.
+- mmap requests, readlink attempts and SOCK_DIAG sends can count even when they
+  fail. mmap also feeds the streaming tier.
+- Userspace journal entries retain their timestamps; whole-machine kernel
+  batching still timestamps a run at emission. Journal overflow drops oldest
+  evidence. Small process reads increase event volume and potential perf loss.
+- Streaming measures merged range count and estimated rate, not temporal order,
+  intent, successful capture or guaranteed future behavior.
+- Extents can become stale; kcore fallback can over-report. Streaming records
+  currently omit an explicit degraded marker.
+- PID reuse, session grouping and TID/TGID handling limit attribution. State GC
+  and identity cache limits are incomplete.
+- Missing probes, event loss, hash/logging latency and workload overhead affect
+  observation. Perf loss is reported at shutdown, not continuously in records.
+- The detector must run before relevant opens/reads. It is visible and stoppable
+  by root, and the local logfile is not protected from root tampering.
+- Legitimate collection and broad monitoring can trigger. Thresholds are
+  heuristics; benchmark results and “high confidence” are not accuracy guarantees.
+- Throttle crash cleanup and descendants remain operational risks.
 
-1. **The LKM blind spot.** LiME-style acquisition loads a kernel module that
-   dumps physical RAM *from kernel space*. It never issues a userspace read
-   against any device node, so the coverage signal **cannot see it at all**.
-   Module loads are logged as weak supplementary evidence, deliberately not
-   weighted enough to fire on their own — driver and package installs are
-   entirely routine, and over-weighting this would make the tool useless. This
-   is a real, documented gap, not an oversight.
-
-2. **`mmap` is counted optimistically.** `mmap(/dev/mem) + memcpy` issues no
-   read syscalls, so without an `mmap` probe it would be a silent hole. The
-   probe counts the *mapped extent*, not the pages actually touched — an actor
-   that maps everything and reads one page scores full coverage.
-
-3. **A deep-inspecting monitoring agent is a plausible false positive.** An APM
-   or security agent that reads `environ` and `maps` across the process table
-   genuinely looks acquisition-shaped. The 2-of-3 default exists mostly to
-   reduce this; `--sensitive` reintroduces it. Tune
-   `process_deep_pids_threshold` upward if you run such an agent.
-
-4. **The kcore extent derivation is x86_64-oriented.** It assumes the direct
-   map appears as `PT_LOAD` segments that map 1:1 onto physical RAM. On an
-   unexpected layout it degrades loudly rather than silently.
-
-5. **Pid reuse** within a single window can misattribute evidence.
-
-6. **A process that exits without `close()`** loses up to one flush window
-   (4 MiB) of its pending read run, because an implicit close at exit raises no
-   `close` syscall. Irrelevant against an 80%-of-RAM threshold.
-
-7. **`/proc/<pid>/mem` extents are racy.** The target's mappings are snapshotted
-   when the actor opens the file and can change while it is being read.
-
-8. **Per-thread metadata is not counted.** `/proc/<pid>/task/<tid>/…` is not
-   classified.
-
-9. **Kernel-version sensitivity.** Syscall tracepoints vary. The tool checks
-   tracefs at startup and drops probes for tracepoints this kernel lacks,
-   listing them in the banner — the paths they covered are then unwatched.
-
-10. **The tool does not hide.** An examiner who looks will find it and can stop
-    it before acquiring. This is a detection PoC, not an evasion one.
-
-11. **Overhead is not optimised.** A hash lookup happens on every `read`,
-    `write` and `open` on the system. Correctness and readability were
-    prioritised over speed, per the PoC brief.
-
-12. **The throttle is not containment**, is weakest against I/O-bound work,
-    and leaves a process capped if the tool dies mid-throttle (mitigated by
-    automatic expiry and release-on-exit). This is why it is off by default.
-
-13. **The allowlist needs maintaining.** Updating an allowlisted binary
-    changes its hash, and it will start producing early warnings until the
-    entry is refreshed.
-
----
+Details and reproductions: [SOURCE-AUDIT.md](../docs/SOURCE-AUDIT.md).
 
 ## Uninstall
 
 ```bash
-sudo apt remove volatile-tripwire        # if installed from the .deb
-sudo ./install.sh --uninstall            # if installed with the script
+sudo apt remove volatile-tripwire        # package installation
+sudo ./install.sh --uninstall            # script installation
 ```
 
-Neither removes `/var/log/volatile-tripwire.log`. It is evidence, and a tool
-that deletes evidence on uninstall would be a strange thing to call a forensic
-tripwire. Remove it yourself if you want it gone.
+Use the method matching your installation. The script keeps config and log;
+package removal keeps config, while purge can remove it. The log is deliberately
+retained by both methods.
 
----
+## Source map
 
-## File map
-
+```text
+tripwire.py                 CLI, startup and event loop
+bpf/probes.c                kernel observations and attribution
+tripwire/__init__.py        application version
+tripwire/constants.py       event/category IDs shared with C
+tripwire/config.py          defaults and JSON loader
+tripwire/intervals.py       merged unique ranges
+tripwire/extents.py         memory target models
+tripwire/lineage.py         startup session mapping and descriptions
+tripwire/identity.py        executable hash and allowlist
+tripwire/trajectory.py      burst projection rule
+tripwire/namespaces.py      per-category evidence and scores
+tripwire/engine.py          tier dispatch, weights and event records
+tripwire/response.py        log and display hooks
+tripwire/throttle.py        opt-in shared CPU cgroup
+selftest.py / selftest.sh   live test workloads
+ tests/test_logic.py        pure-logic tests
+install.sh / packaging/    installation, service and log rotation
+tripwire.conf.example      commented JSON configuration
 ```
-volatile-tripwire/
-├── tripwire.py              entry point: flags, prereq checks, BPF load, loop
-├── bpf/probes.c             the eBPF programs (attribution + fact gathering)
-├── tripwire/
-│   ├── constants.py         values mirrored from probes.c, in one place
-│   ├── config.py            defaults, documented rationale, JSON loading
-│   ├── intervals.py         merged byte-interval set (the coverage core)
-│   ├── extents.py           /proc/iomem, kcore ELF phdrs, /proc/<pid>/maps
-│   ├── lineage.py           lineage seeding and the root-identity cache
-│   ├── identity.py          executable identity + rare-door allowlist
-│   ├── throttle.py          opt-in cgroup CPU quota, reversible
-│   ├── namespaces.py        per-namespace evidence and scoring rules
-│   ├── engine.py            sliding window, trigger logic, event records
-│   └── response.py          ResponseHook interface + JSONL/stdout hooks
-├── tests/test_logic.py      unit tests for everything that is pure logic
-├── install.sh               install to /opt + /usr/local/bin + systemd
-├── packaging/
-│   ├── build-deb.sh         builds a .deb with a declared bcc dependency
-│   ├── volatile-tripwire.service
-│   └── volatile-tripwire.logrotate
-├── selftest.py              per-namespace probes (plumbing validation)
-├── selftest.sh              runs them as separate children (attribution test)
-└── tripwire.conf.example
-```
-
-The kernel side gathers facts and attributes them. It makes no judgements —
-no thresholds, no scoring, no names. All policy lives in `engine.py` and
-`namespaces.py`, in userspace, where it can be read and argued with.

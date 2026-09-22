@@ -9,7 +9,11 @@ import json
 DEFAULTS = {
     "window_seconds": 60.0,
     "eval_interval_seconds": 1.0,
-    "memory_coverage_threshold": 0.8,
+    "memory_coverage_threshold": 0.1,
+    "memory_cross_process_min_pids": 5,
+    "memory_cross_process_min_groups": 3,
+    "memory_cross_process_min_bytes_per_pid": 64 << 10,
+    "memory_cross_process_min_total_bytes": 1 << 20,
     "process_breadth_threshold": 0.7,
     "process_deep_pids_threshold": 20,
     "network_tables_threshold": 2,
@@ -18,6 +22,16 @@ DEFAULTS = {
     "logfile": "/var/log/volatile-tripwire.log",
     "max_journal_records": 20000,
     "lineage_idle_gc_seconds": 300.0,
+
+    # --- trajectory tier: shape of the reading, judged early ---------------
+    "enable_trajectory_tier": True,
+    "trajectory_floor_bytes": 64 << 20,
+    "trajectory_max_runs": 8,
+    "trajectory_projection_seconds": None,   # None -> window_seconds
+    "trajectory_gap_seconds": 2.0,
+
+    # --- evidential weight -------------------------------------------------
+    "memory_whole_machine_weight": 2,
 
     # --- rare-door allowlist (the three whole-machine memory interfaces) ---
     "rare_door_allowlist": [],
@@ -37,10 +51,20 @@ RATIONALE = {
         "How often thresholds are re-evaluated. Bounds detection latency; "
         "cheap because evaluation is pure arithmetic over small structures.",
     "memory_coverage_threshold":
-        "Fraction of a target's real extent one lineage must read. Acquisition "
-        "takes EVERYTHING; partial reads of memory are normal (debuggers, "
-        "profilers, crash handlers). 0.8 leaves room for the unreadable holes "
-        "and skipped reserved regions that real dumpers hit.",
+        "Fraction of a target extent read in the window. 0.10 detects partial "
+        "capture earlier; one process still needs another namespace by default.",
+    "memory_cross_process_min_pids":
+        "Distinct external process-memory targets with qualifying successful "
+        "reads. Five excludes ordinary single-process debugging.",
+    "memory_cross_process_min_groups":
+        "Known target lineage groups required among qualifying pids. Three "
+        "reduces alerts for debugging one process family; not proof of unrelatedness.",
+    "memory_cross_process_min_bytes_per_pid":
+        "Distinct bytes successfully read per qualifying pid. 64 KiB filters "
+        "tiny inspection reads without requiring a fraction of its mappings.",
+    "memory_cross_process_min_total_bytes":
+        "Sum of distinct virtual-address bytes across qualifying pids. 1 MiB "
+        "is a tunable evidence floor, not proof of malicious intent or unique RAM.",
     "process_breadth_threshold":
         "Distinct pids touched / live pid count. A collector enumerates nearly "
         "the whole process table. 0.7 tolerates processes that start or exit "
@@ -68,13 +92,48 @@ RATIONALE = {
         "Where the structured event records are appended, one JSON object per "
         "line.",
     "max_journal_records":
-        "Cap on retained coverage records per (lineage, target). Sequential "
-        "readers coalesce to a handful; only a random-offset reader can grow "
-        "this. On overflow the OLDEST records are dropped, which can only "
-        "ever UNDER-report coverage.",
+        "Cap on retained records per (lineage, target) journal. Adjacent reads "
+        "merge only at equal timestamps. On overflow oldest records are "
+        "dropped, conservatively under-reporting coverage.",
     "lineage_idle_gc_seconds":
         "Lineages with no evidence for this long are forgotten, bounding "
         "memory on a long-running sensor.",
+    "enable_trajectory_tier":
+        "Whether to judge the SHAPE of a read as well as its total. The "
+        "completeness rule can only speak once most of the damage is done; "
+        "this tier asks instead whether a read is on track to take everything, "
+        "which is answerable within the first few megabytes. Set false to rely "
+        "purely on the completeness thresholds.",
+    "trajectory_floor_bytes":
+        "Bytes one actor must newly read from one whole-machine target before "
+        "the shape is judged at all. An evidence floor, not a threshold: never "
+        "draw a conclusion from a trickle. 64 MiB is about 3% of a 2 GiB "
+        "machine, and is reached a few milliseconds into a real dump.",
+    "trajectory_max_runs":
+        "Maximum number of discontiguous pieces the bytes may have arrived in. "
+        "Acquisition sweeps; a debugger or profiler pokes. A purely sequential "
+        "reader lands in 1 run, and a target made of several real chunks lands "
+        "in as many, so this sits just above the number of chunks a machine's "
+        "memory is genuinely split into.",
+    "trajectory_projection_seconds":
+        "The horizon the projection is measured against: fire only if the "
+        "observed rate would consume the target's WHOLE extent within this "
+        "long. Expressed as a projection rather than a byte rate so the rule "
+        "scales itself to the size of the machine instead of needing tuning "
+        "per host. Defaults to one window.",
+    "trajectory_gap_seconds":
+        "Silence that ends a burst. After this long with no reads from a "
+        "target the shape state is discarded and the next read starts over. "
+        "This is what makes slow, paused reading fall outside this tier -- a "
+        "known and deliberate gap.",
+    "memory_whole_machine_weight":
+        "How much a memory hit on a WHOLE-MACHINE target (/dev/mem, "
+        "/dev/crash, /proc/kcore) counts toward the trigger. 2 means it fires "
+        "on its own, which is correct: taking all of memory needs no "
+        "corroboration, and requiring a second category is what let a "
+        "memory-only acquisition pass. Process and network stay at 1 so a "
+        "broad but routine sweep still needs a partner. Set to 1 to restore "
+        "the flat count.",
     "rare_door_allowlist":
         "Programs permitted to open /dev/mem, /dev/crash or /proc/kcore, as "
         "{path, sha256} entries. BOTH must match: hash alone would accept a "
@@ -104,14 +163,23 @@ _FLOAT_KEYS = {
     "process_breadth_threshold",
     "refire_cooldown_seconds",
     "lineage_idle_gc_seconds",
+    "trajectory_projection_seconds",
+    "trajectory_gap_seconds",
     "throttle_cpu_percent",
     "throttle_duration_seconds",
 }
 _INT_KEYS = {
+    "memory_cross_process_min_pids",
+    "memory_cross_process_min_groups",
+    "memory_cross_process_min_bytes_per_pid",
+    "memory_cross_process_min_total_bytes",
     "process_deep_pids_threshold",
     "network_tables_threshold",
     "trigger_namespaces_required",
     "max_journal_records",
+    "trajectory_floor_bytes",
+    "trajectory_max_runs",
+    "memory_whole_machine_weight",
 }
 
 
@@ -172,12 +240,18 @@ def load(path=None, overrides=None):
 
     if values["refire_cooldown_seconds"] is None:
         values["refire_cooldown_seconds"] = values["window_seconds"]
+    if values["trajectory_projection_seconds"] is None:
+        values["trajectory_projection_seconds"] = values["window_seconds"]
 
     _validate(values)
     return Config(values)
 
 
 def _validate(v):
+    for key in ("memory_cross_process_min_pids", "memory_cross_process_min_groups",
+                "memory_cross_process_min_bytes_per_pid", "memory_cross_process_min_total_bytes"):
+        if v[key] < 1:
+            raise ValueError("%s must be >= 1" % key)
     if v["window_seconds"] <= 0:
         raise ValueError("window_seconds must be > 0")
     if not 0 < v["memory_coverage_threshold"] <= 1.0:
@@ -194,5 +268,15 @@ def _validate(v):
         raise ValueError("throttle_cpu_percent must be in (0, 100]")
     if v["throttle_duration_seconds"] <= 0:
         raise ValueError("throttle_duration_seconds must be > 0")
+    if v["trajectory_floor_bytes"] < 1:
+        raise ValueError("trajectory_floor_bytes must be >= 1")
+    if v["trajectory_max_runs"] < 1:
+        raise ValueError("trajectory_max_runs must be >= 1")
+    if v["trajectory_projection_seconds"] <= 0:
+        raise ValueError("trajectory_projection_seconds must be > 0")
+    if v["trajectory_gap_seconds"] <= 0:
+        raise ValueError("trajectory_gap_seconds must be > 0")
+    if not 1 <= v["memory_whole_machine_weight"] <= 3:
+        raise ValueError("memory_whole_machine_weight must be 1, 2 or 3")
     if not isinstance(v["rare_door_allowlist"], list):
         raise ValueError("rare_door_allowlist must be a list of objects")

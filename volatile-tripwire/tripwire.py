@@ -267,7 +267,7 @@ def banner(cfg, extents, args, setsid_sym, seeded, dropped,
 
     out.append("  detection")
     out.append(
-        "      trigger        : hits in >= %d of 3 namespaces within %.0fs%s"
+        "      trigger        : weight >= %d from 3 namespaces within %.0fs%s"
         % (
             cfg.trigger_namespaces_required,
             cfg.window_seconds,
@@ -276,6 +276,14 @@ def banner(cfg, extents, args, setsid_sym, seeded, dropped,
     )
     out.append("      memory         : coverage >= %.2f of a target's real extent"
                % cfg.memory_coverage_threshold)
+    out.append("      memory sweep   : >= %d pids in >= %d target lineage groups,"
+               % (cfg.memory_cross_process_min_pids, cfg.memory_cross_process_min_groups))
+    out.append("                       >= %d bytes/pid and >= %d bytes total (successful reads)"
+               % (cfg.memory_cross_process_min_bytes_per_pid, cfg.memory_cross_process_min_total_bytes))
+    if cfg.memory_whole_machine_weight > 1:
+        out.append("                       (a WHOLE-MACHINE target counts %d, so it"
+                   % cfg.memory_whole_machine_weight)
+        out.append("                        fires on its own; others count 1)")
     out.append(
         "      process        : breadth >= %.2f with a sensitive artifact, "
         "OR >= %d deep pids"
@@ -283,6 +291,21 @@ def banner(cfg, extents, args, setsid_sym, seeded, dropped,
     )
     out.append("      network        : >= %d /proc/net tables, OR any sock_diag dump"
                % cfg.network_tables_threshold)
+    out.append("")
+
+    out.append("  in-progress detection (shape of the read, not the total)")
+    if not cfg.enable_trajectory_tier:
+        out.append("      trajectory     : DISABLED by config")
+    else:
+        out.append(
+            "      trajectory     : >= %.0f MiB from a whole-machine target in <= %d run(s),"
+            % (cfg.trajectory_floor_bytes / float(1 << 20), cfg.trajectory_max_runs))
+        out.append(
+            "                       at a rate that would take ALL of it within %.0fs"
+            % cfg.trajectory_projection_seconds)
+        out.append(
+            "                       a gap of %.0fs ends the burst and resets the shape"
+            % cfg.trajectory_gap_seconds)
     out.append("")
 
     out.append("  rare memory doors (/dev/mem, /dev/crash, /proc/kcore)")
@@ -361,6 +384,8 @@ class Runner(object):
             leaf_pid=e.leaf_pid,
             leaf_comm=e.comm.decode("utf-8", "replace"),
             target_pid=e.target_pid,
+            target_root_pid=e.target_root_pid,
+            leaf_tgid=e.leaf_tgid,
             arg32=e.arg32,
             off=e.off,
             length=e.len,
@@ -584,8 +609,10 @@ def main(argv=None):
         throttle.close()
         hook.close()
 
-    print("\nstopped. %d alert(s) and %d early warning(s) written to %s"
-          % (engine.fire_count, engine.early_count, cfg.logfile))
+    print("\nstopped. %d alert(s), %d in-progress and %d early warning(s) "
+          "written to %s"
+          % (engine.fire_count, engine.streaming_count, engine.early_count,
+             cfg.logfile))
     if lost:
         # Honest reporting: dropped samples mean coverage was UNDER-counted,
         # so a miss is possible. Never silently swallow this.

@@ -1,5 +1,18 @@
 # Volatile-Acquisition Tripwire — Design
 
+> **Historical design, annotated 2026-09-20.** This records earlier design
+> intent and reported experiments, not the current implementation contract.
+> Read [the current briefing](../../PROJECT-BRIEFING.md) and
+> [source audit](../../SOURCE-AUDIT.md) first. Current code has three tiers,
+> weighted confirmed scoring, 35 declared tracepoints and 96 logic tests.
+> Memory maps are sampled on first handled memory activity; mmap/readlink/
+> module/netlink entry events do not establish syscall success. Memory window
+> expiry is approximate, streaming does not enforce forward read order, and
+> independent switches control early/streaming/weighted behavior. Claims below
+> of universal coverage, zero false positives, guaranteed early latency or
+> guaranteed LiME-gap closure are design hypotheses, not established results.
+> Earlier EC2 measurements were not rerun during this audit.
+
 **Date:** 2026-09-14
 **Status:** Approved for implementation
 **Target platform:** Ubuntu Linux on EC2, run as root, bcc/BPF available

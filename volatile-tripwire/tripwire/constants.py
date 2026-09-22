@@ -88,11 +88,27 @@ EV_RARE_OPEN = 7
 # them and hopeless for /proc or the network tables.
 RARE_DOORS = (B_DEVMEM, B_CRASH, B_KCORE)
 
-# Event tiers. EARLY fires on the rare-door allowlist check, before enough has
-# been read to judge completeness. CONFIRMED is the original threshold-based
-# alert and is unchanged.
+# Event tiers, in the order they can speak.
+#
+#   EARLY      fires on the rare-door allowlist check, before enough has been
+#              read to judge completeness. Asks "do I recognise this program?"
+#   STREAMING  fires a few megabytes into a read whose SHAPE says it is on
+#              track to take everything. Asks "where is this going?"
+#   CONFIRMED  the original threshold-based alert, unchanged. Asks "how much
+#              was actually taken?"
 TIER_EARLY = "early"
+TIER_STREAMING = "streaming"
 TIER_CONFIRMED = "confirmed"
+
+
+def is_whole_machine(bucket):
+    """Does this bucket expose ALL of physical memory, rather than one process?
+
+    The distinction carries evidential weight: taking everything needs no
+    corroboration from another namespace, where reading one process's memory
+    might.
+    """
+    return bucket in RARE_DOORS
 
 # --- namespace identifiers used by the engine and in the event record -------
 NS_MEMORY = "memory"

@@ -11,6 +11,7 @@ from .constants import (
     ALL_NAMESPACES,
     ARTIFACT_NAME,
     BUCKET_NAME,
+    B_PIDMEM,
     EV_MEM_MMAP,
     EV_MEM_READ,
     EV_MODULE,
@@ -23,6 +24,7 @@ from .constants import (
     NS_PROCESS,
     TIER_CONFIRMED,
     TIER_EARLY,
+    TIER_STREAMING,
 )
 from .identity import Allowlist, IdentityResolver
 from .throttle import NullThrottle
@@ -107,9 +109,14 @@ class Engine(object):
         self.cache = LineageCache()
         self.fire_count = 0
         self.early_count = 0
+        self.streaming_count = 0
         # Dedupe: one early check per (actor, leaf, door). A program that
         # reopens /proc/kcore in a loop should not produce a record per open.
         self._rare_checked = {}
+        # Dedupe: one streaming record per (actor, target) per cooldown. The
+        # kernel delivers an event every few megabytes, and a dump that fired
+        # once must not fire again on every subsequent flush.
+        self._streaming_fired = {}
         self._live_pid_count = max(len(self.pid_source()), 1)
 
     # -- ingest ---------------------------------------------------------------
@@ -122,15 +129,26 @@ class Engine(object):
         return lin
 
     def handle_event(self, ts, evt_type, root_pid, leaf_pid, leaf_comm,
-                     target_pid, arg32, off, length):
+                     target_pid, arg32, off, length, target_root_pid=0, leaf_tgid=None):
         """Ingest one kernel event.  ``ts`` is wall-clock seconds."""
         lin = self._lineage(root_pid)
         lin.last_activity = ts
         lin.last_leaf = (leaf_pid, leaf_comm)
         lin.note_leaf(ts, leaf_pid, leaf_comm, evt_type)
 
+        if (evt_type == EV_MEM_READ and arg32 == B_PIDMEM
+                and target_pid != (leaf_tgid if leaf_tgid is not None else leaf_pid)
+                and target_root_pid != root_pid):
+            lin.memory.record_process_read(ts, target_pid, target_root_pid, off, length)
+
         if evt_type in (EV_MEM_READ, EV_MEM_MMAP):
-            lin.memory.record_read(ts, arg32, target_pid, off, length)
+            onto = lin.memory.record_read(ts, arg32, target_pid, off, length)
+            if onto is not None:
+                # Inline, not on the next tick. A full dump finishes in well
+                # under a second, so a one-second evaluation would report a
+                # read that was already over.
+                return self._handle_streaming(ts, lin, leaf_pid, leaf_comm,
+                                              onto[0], onto[1])
         elif evt_type == EV_PROC_META:
             lin.process.record(ts, target_pid, arg32)
         elif evt_type == EV_NET_TABLE:
@@ -145,6 +163,66 @@ class Engine(object):
             # evaluation would mean responding after it was over.
             return self._handle_rare_open(ts, lin, leaf_pid, leaf_comm, arg32)
         return None
+
+    # -- streaming tier: the shape of the read --------------------------------
+
+    def _handle_streaming(self, ts, lin, leaf_pid, leaf_comm, label, detail):
+        """A read whose shape says it is on track to take the whole target."""
+        key = (lin.root_pid, label)
+        last = self._streaming_fired.get(key)
+        if last is not None and ts - last < self.config.refire_cooldown_seconds:
+            return None
+        self._streaming_fired[key] = ts
+
+        self.streaming_count += 1
+        event = self._build_streaming_event(lin, ts, label, detail,
+                                            leaf_pid, leaf_comm)
+        self.hook.fire(event)
+        return event
+
+    def _build_streaming_event(self, lin, now, label, detail, leaf_pid, leaf_comm):
+        info = self.cache.describe(lin.root_pid)
+        pct = detail["burst_fraction"] * 100.0
+        rate = detail["bytes_per_second"]
+        return {
+            "timestamp": _iso_utc(now),
+            "epoch": round(now, 6),
+            "event": "volatile_acquisition_in_progress",
+            "tier": TIER_STREAMING,
+            # High confidence about the TRAJECTORY. Nothing legitimate streams
+            # a whole-machine memory interface end to end at this rate. It says
+            # nothing about how much has been taken yet -- deliberately, since
+            # the whole point is to speak before that is a large number.
+            "confidence": "high",
+            "trigger": {
+                "rule": "read_on_track_to_take_everything",
+                "target": label,
+                "namespaces": [NS_MEMORY],
+                "required": 0,
+                "window_seconds": self.config.window_seconds,
+                "reasons": [
+                    "read %d bytes of %s in %d run(s) over %.3fs (%.2f%% so far)"
+                    % (detail["burst_bytes"], label, detail["burst_runs"],
+                       detail["burst_seconds"], pct),
+                    "at this rate the whole target would be taken in %.1fs, "
+                    "inside the %.0fs window"
+                    % (detail["projected_seconds"],
+                       self.config.trajectory_projection_seconds),
+                ] + ([] if rate is None else
+                     ["sustained %.1f MiB/s" % (rate / float(1 << 20))]),
+            },
+            "actor": {
+                "root_pid": lin.root_pid,
+                "root_comm": info.get("comm"),
+                "root_cmdline": info.get("cmdline"),
+                "root_alive_at_first_sight": info.get("alive_at_first_sight"),
+                "leaf_pid": leaf_pid,
+                "leaf_comm": leaf_comm,
+                "leaves": _leaves(lin, now, self.config.window_seconds),
+            },
+            "evidence": {"trajectory": dict(detail, target=label)},
+            "detector": {"version": 3, "thresholds": self.config.as_dict()},
+        }
 
     # -- early tier: the rare-door allowlist ----------------------------------
 
@@ -236,7 +314,7 @@ class Engine(object):
                 "throttled": bool(throttled),
                 "detail": throttle_detail,
             },
-            "detector": {"version": 2, "thresholds": self.config.as_dict()},
+            "detector": {"version": 3, "thresholds": self.config.as_dict()},
         }
 
     # -- evaluate -------------------------------------------------------------
@@ -252,15 +330,16 @@ class Engine(object):
         for root_pid, lin in list(self.lineages.items()):
             results = self._evaluate(lin, now)
             hits = [ns for ns, (hit, _detail) in results.items() if hit]
+            weight = self._weigh(hits, results)
 
-            if len(hits) >= self.config.trigger_namespaces_required:
+            if weight >= self.config.trigger_namespaces_required:
                 cooled = (
                     lin.last_fire is None
                     or now - lin.last_fire >= self.config.refire_cooldown_seconds
                 )
                 if cooled:
                     lin.last_fire = now
-                    event = self._build_event(lin, now, hits, results)
+                    event = self._build_event(lin, now, hits, results, weight)
                     self.hook.fire(event)
                     self.fire_count += 1
                     fired.append(event)
@@ -270,8 +349,33 @@ class Engine(object):
             if lin.idle and now - lin.last_activity > self.config.lineage_idle_gc_seconds:
                 del self.lineages[root_pid]
                 self.cache.forget(root_pid)
+                # The dedupe maps are keyed by lineage, so they must be
+                # forgotten alongside it or they grow without bound on a
+                # long-running sensor.
+                for key in [k for k in self._streaming_fired if k[0] == root_pid]:
+                    del self._streaming_fired[key]
+                for key in [k for k in self._rare_checked if k[0] == root_pid]:
+                    del self._rare_checked[key]
 
         return fired
+
+    def _weigh(self, hits, results):
+        """Count memory once at its strongest applicable weight.
+
+        Whole-machine coverage and broad process-memory reads can each carry
+        a default alert. Single-process coverage needs another namespace.
+        """
+        weight = 0
+        for ns in hits:
+            _hit, detail = results[ns]
+            ns_weight = 1
+            if ns == NS_MEMORY and detail:
+                if detail.get("whole_machine_hit"):
+                    ns_weight = self.config.memory_whole_machine_weight
+                if detail.get("cross_process", {}).get("hit"):
+                    ns_weight = max(ns_weight, 2)
+            weight += ns_weight
+        return weight
 
     def _evaluate(self, lin, now):
         return {
@@ -282,9 +386,11 @@ class Engine(object):
 
     # -- event record ---------------------------------------------------------
 
-    def _build_event(self, lin, now, hits, results):
+    def _build_event(self, lin, now, hits, results, weight=None):
         info = self.cache.describe(lin.root_pid)
         leaf_pid, leaf_comm = lin.last_leaf
+        if weight is None:
+            weight = self._weigh(hits, results)
 
         evidence = {}
         for ns in ALL_NAMESPACES:
@@ -297,17 +403,21 @@ class Engine(object):
         if lin.rare_doors:
             evidence["rare_doors"] = lin.rare_doors
 
+        cross_hit = results[NS_MEMORY][1] and results[NS_MEMORY][1].get("cross_process", {}).get("hit")
         return {
             "timestamp": _iso_utc(now),
             "epoch": round(now, 6),
             "event": "volatile_acquisition_detected",
             "tier": TIER_CONFIRMED,
-            # Two independent categories crossing threshold is a much stronger
-            # statement than one; --sensitive deliberately accepts the weaker
-            # evidence, and the record says which you are looking at.
-            "confidence": "high" if len(hits) >= 2 else "medium",
+            # Weight, not count. Two independent categories is a strong
+            # statement, and so is all of physical memory on its own;
+            # --sensitive deliberately accepts weaker evidence than either,
+            # and the record says which you are looking at.
+            "confidence": "high" if weight >= 2 and not cross_hit else "medium",
             "trigger": {
+                "rule": "cross_process_memory_reads" if cross_hit else "namespace_thresholds",
                 "namespaces": hits,
+                "weight": weight,
                 "required": self.config.trigger_namespaces_required,
                 "window_seconds": self.config.window_seconds,
                 "reasons": _reasons(hits, results),
@@ -323,7 +433,7 @@ class Engine(object):
             },
             "evidence": evidence,
             "detector": {
-                "version": 2,
+                "version": 3,
                 "thresholds": self.config.as_dict(),
             },
         }
@@ -358,7 +468,14 @@ def _reasons(hits, results):
         if not detail:
             continue
         if ns == NS_MEMORY:
-            top = detail["targets"][0]
+            cross = detail.get("cross_process", {})
+            if cross.get("hit"):
+                out.append("read %d distinct bytes across %d processes in %d target lineage groups"
+                           % (cross["read_bytes"], cross["qualified_pids"], cross["target_groups"]))
+            crossed = [t for t in detail["targets"] if t["crossed_threshold"]]
+            if not crossed:
+                continue
+            top = crossed[0]
             out.append(
                 "read %.1f%% of %s (%d of %d bytes, threshold %.0f%%)"
                 % (

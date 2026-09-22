@@ -104,6 +104,7 @@ struct event_t {
     u32 leaf_pid;
     u32 leaf_tgid;
     u32 target_pid;
+    u32 target_root_pid; /* known target lineage, zero if unavailable */
     u32 arg32;          /* bucket / artifact / table / dump-confirmed */
     char comm[TASK_COMM_LEN];
 };
@@ -363,6 +364,8 @@ static __always_inline void flush_pending(void *ctx, struct fdinfo_t *fi,
     struct event_t e = {};
     fill(&e, EV_MEM_READ, tgid, pid);
     e.target_pid = fi->target_pid;
+    u32 *target_root = lineage.lookup(&fi->target_pid);
+    e.target_root_pid = target_root ? *target_root : 0;
     e.arg32 = fi->bucket;
     e.off = fi->pend_start;
     e.len = fi->pend_end - fi->pend_start;
@@ -384,7 +387,9 @@ static __always_inline void account_read(void *ctx, struct fdinfo_t *fi,
         fi->pend_start = off;
         fi->pend_end = off + len;
     }
-    if (fi->pend_end - fi->pend_start >= FLUSH_BYTES)
+    /* Small process reads must be visible even without an explicit close.
+     * Whole-machine reads retain batching to limit event volume. */
+    if (fi->bucket == B_PIDMEM || fi->pend_end - fi->pend_start >= FLUSH_BYTES)
         flush_pending(ctx, fi, tgid, pid);
 }
 
@@ -628,6 +633,56 @@ TRACEPOINT_PROBE(syscalls, sys_enter_preadv)
 }
 TRACEPOINT_PROBE(syscalls, sys_exit_preadv)  { read_exit(args, args->ret); return 0; }
 
+/* ---------------------------------------------------------------------------
+ * splice / sendfile / copy_file_range
+ *
+ * These move bytes OUT of a tracked descriptor without issuing any read
+ * syscall at all, so without these probes a dump written with splice() would
+ * be completely invisible to the byte accounting -- and therefore to both the
+ * completeness rule and the shape rule.  Same class of gap as sock_diag was
+ * for the connection tables: a second, quieter door into the same data.
+ *
+ * All three take an OPTIONAL offset pointer.  When it is non-NULL the kernel
+ * does not advance the file position, which is exactly pread() semantics -- so
+ * the existing has_off path handles it and no new accounting logic is needed.
+ * The exit return value is the count actually transferred, which is what
+ * read_exit already uses.
+ * ------------------------------------------------------------------------- */
+
+static __always_inline void transfer_enter(int fd_in, void *off_ptr)
+{
+    u64 off = 0;
+    u8 has_off = 0;
+    if (off_ptr) {
+        /* A bad pointer means the syscall is about to fail anyway; fall back
+         * to the tracked position rather than inventing an offset. */
+        if (bpf_probe_read_user(&off, sizeof(off), off_ptr) == 0)
+            has_off = 1;
+    }
+    read_enter(fd_in, off, has_off);
+}
+
+TRACEPOINT_PROBE(syscalls, sys_enter_splice)
+{
+    transfer_enter(args->fd_in, (void *)args->off_in);
+    return 0;
+}
+TRACEPOINT_PROBE(syscalls, sys_exit_splice)  { read_exit(args, args->ret); return 0; }
+
+TRACEPOINT_PROBE(syscalls, sys_enter_sendfile64)
+{
+    transfer_enter(args->in_fd, (void *)args->offset);
+    return 0;
+}
+TRACEPOINT_PROBE(syscalls, sys_exit_sendfile64) { read_exit(args, args->ret); return 0; }
+
+TRACEPOINT_PROBE(syscalls, sys_enter_copy_file_range)
+{
+    transfer_enter(args->fd_in, (void *)args->off_in);
+    return 0;
+}
+TRACEPOINT_PROBE(syscalls, sys_exit_copy_file_range) { read_exit(args, args->ret); return 0; }
+
 /* lseek's return value IS the resulting absolute offset, so SEEK_CUR and
  * SEEK_END need no special handling.  A seek breaks the contiguous run. */
 TRACEPOINT_PROBE(syscalls, sys_enter_lseek)
@@ -677,6 +732,8 @@ TRACEPOINT_PROBE(syscalls, sys_enter_mmap)
     struct event_t e = {};
     fill(&e, EV_MEM_MMAP, tgid, pid);
     e.target_pid = fi->target_pid;
+    u32 *target_root = lineage.lookup(&fi->target_pid);
+    e.target_root_pid = target_root ? *target_root : 0;
     e.arg32 = fi->bucket;
     e.off = args->off;
     e.len = args->len;
