@@ -2367,7 +2367,7 @@ because P1 ships detection and not the response:
 
 ```
 | module to `__kernel_write` (also reached by `kernel_write`) | kernel export | **detect: implemented, P1**; poison: P2 |
-| module to `kernel_sendmsg_locked` (also reached by `kernel_sendmsg`) | kernel export | detect + poison, P2 |
+| module to `kernel_sendmsg_locked` (also reached by `kernel_sendmsg`) | kernel export | detect + poison, P2. Symbol existence unverified on 7.x — resolve from the symbol audit before P2 is planned; `kernel_sendmsg` if absent. |
 ```
 
 - [ ] **Step 2: Update the status paragraph, with the experiment's numbers**

@@ -172,14 +172,33 @@ comparable project does.
 - **Hook symbols must be audited on the target before the design is frozen.**
   `__module_address` is the attribution primitive P1's design calls directly,
   and LKRG failed to load on a real distribution with
-  `Unknown symbol __module_address (err -2)`. A proposal also exists to narrow
-  `__kernel_write`'s export to the `autofs` module alone, using the
-  `EXPORT_SYMBOL_GPL_FOR_MODULES()` mechanism that landed in kernel 6.16; a
-  symbol so narrowed is unlinkable to any other module. An unexported symbol is
-  still reachable **by kprobe**, because kprobes resolve through kallsyms rather
-  than the export table — so each symbol needs a recorded answer: exported,
-  namespaced, or kprobe-only. P1's own fallback to `TW_OWNER_UNKNOWN` does not
-  cover this case, because the failure happens before the module loads.
+  `Unknown symbol __module_address (err -2)`. The `EXPORT_SYMBOL_FOR_MODULES()`
+  mechanism (introduced 6.16 as `EXPORT_SYMBOL_GPL_FOR_MODULES`, renamed 6.17)
+  narrows a symbol to named modules only; a symbol so narrowed is unlinkable to
+  any other module. `__kernel_write` is narrowed to `"autofs4"` from 7.2. An
+  unexported symbol is still reachable **by kprobe**, because kprobes resolve
+  through kallsyms rather than the export table — so each symbol needs a recorded
+  answer: exported, namespaced, or kprobe-only. P1's own fallback to
+  `TW_OWNER_UNKNOWN` does not cover a missing symbol, because the failure happens
+  before the module loads.
+
+  **This distinction is what keeps P1's export-boundary hook portable.** P1 does
+  not link `__kernel_write`; it names the string in `.symbol_name` and lets kprobe
+  resolve it. The 7.2 export narrowing therefore does not touch P1 at all, and
+  neither would a future narrowing of any other hook. Only a symbol the module
+  *references* is at risk — which is `__module_address` alone, and that is the one
+  the audit must settle.
+
+- **Not every hookable-looking name is a symbol.** Some names in the kernel are
+  `static inline` functions or macros in a header, and so appear nowhere in
+  kallsyms and cannot be probed in **any** kernel version — while remaining
+  perfectly **callable** from a module, because the compiler copies the body into
+  the caller. `audit_get_loginuid()` and `audit_get_sessionid()` are in this
+  category; P1 calls them, which is correct, and does not probe them. `kmap_local_page()`
+  is likewise inline (the real symbols are `__kmap_local_page_prot` and
+  `kunmap_local_indexed`). A name missing from kallsyms is therefore not evidence
+  that functionality is missing — the audit must report "not a symbol" separately
+  from "not exported", or a clean result will be misread as a gap.
 
 **Two blockers are recorded as unsupported scope, not as problems to solve.**
 Enrolling a Secure Boot signing key requires an interactive reboot per host and
@@ -276,7 +295,7 @@ response is unresolved.
 | `io_uring` reads | userspace, syscall | detect; poison unresolved |
 | fd inheritance, `SCM_RIGHTS` passing | userspace, descriptor | detect + poison once tracked |
 | module to `__kernel_write` (also reached by `kernel_write`) | kernel export | detect + poison |
-| module to `kernel_sendmsg_locked` (also reached by `kernel_sendmsg`) | kernel export | detect + poison |
+| module to `kernel_sendmsg_locked` (also reached by `kernel_sendmsg`) | kernel export | detect + poison. **Symbol existence unverified on 7.x — see the audit in Portability and distribution.** If absent, hook `kernel_sendmsg` instead. |
 | eBPF `bpf_probe_read_kernel` to perf buffer or map | kernel export | detect + poison |
 | module reading RAM via direct map or `kmap` | kernel internal | **not directly observable** — a memory load is not a call. Reached only by correlation with an export signal. |
 | `walk_system_ram_range`, `iomem_resource` walk | kernel internal | detect; response unresolved |
@@ -412,9 +431,24 @@ rather than in a design section.
   surface. Only the export boundary and content signals can reach it.
 - **LiME writes with `kernel_write` (disk) and `kernel_sendmsg` (network)** —
   the exported wrappers, never the inner `__kernel_write` or
-  `kernel_sendmsg_locked`. Hooking the inner functions still catches it, since
-  the wrappers call through, and is strictly broader. The `vfs_write` +
-  `set_fs(KERNEL_DS)` form is compiled out on kernels at or above 4.14.
+  `kernel_sendmsg_locked`. Hooking a wrapper is enough to catch LiME directly,
+  but hooking the inner function is strictly broader, since the wrapper calls
+  through it. **Open question, not a settled fact:** a report of
+  2026-09-25 states that `kernel_sendmsg_locked` was removed in 6.14 and only
+  `kernel_sendmsg` survives on the target kernel. That report also contradicts
+  its own version evidence, so the claim is recorded as **unverified** and is
+  settled by the pending symbol audit rather than assumed either way. No part of
+  P1 depends on it: P1 hooks `__kernel_write` by name and hooks no sendmsg
+  function at all. The `vfs_write` + `set_fs(KERNEL_DS)` form is compiled out
+  on kernels at or above 4.14.
+- **On kernels from 5.8, LiME reads each page with `copy_mc_to_kernel()`, not
+  `copy_page()`** — the machine-check-tolerant copy, chosen so a bad frame does
+  not panic the acquisition. It is `EXPORT_SYMBOL_GPL`, so it links and probes
+  normally, and so does `copy_page` on the fallback path. This matters only to a
+  later poisoning stage, not to P1: it means the memory-read primitive is itself
+  an interposable boundary, which is a broader interception point than the write
+  side that P1 observes. Recorded now because it is a design option the
+  requirements should not lose.
 - **LiME does not hide and does not self-unload.** No `delete_module()`, no
   unlinking from the module list, no evasion of `/proc/modules`. Its cleanup
   function is an empty body, so a successful acquisition leaves the module
