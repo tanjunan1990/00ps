@@ -295,7 +295,7 @@ response is unresolved.
 | `io_uring` reads | userspace, syscall | detect; poison unresolved |
 | fd inheritance, `SCM_RIGHTS` passing | userspace, descriptor | detect + poison once tracked |
 | module to `__kernel_write` (also reached by `kernel_write`) | kernel export | detect + poison |
-| module to `kernel_sendmsg_locked` (also reached by `kernel_sendmsg`) | kernel export | detect + poison. **Symbol existence unverified on 7.x — see the audit in Portability and distribution.** If absent, hook `kernel_sendmsg` instead. |
+| module to `kernel_sendmsg` | kernel export | detect + poison. `kernel_sendmsg_locked` **does not exist** on 7.0 — audit-confirmed absent from kallsyms. Hook the wrapper. |
 | eBPF `bpf_probe_read_kernel` to perf buffer or map | kernel export | detect + poison |
 | module reading RAM via direct map or `kmap` | kernel internal | **not directly observable** — a memory load is not a call. Reached only by correlation with an export signal. |
 | `walk_system_ram_range`, `iomem_resource` walk | kernel internal | detect; response unresolved |
@@ -430,17 +430,13 @@ rather than in a design section.
   is structurally blind to it**, including the baseline's entire open-hook
   surface. Only the export boundary and content signals can reach it.
 - **LiME writes with `kernel_write` (disk) and `kernel_sendmsg` (network)** —
-  the exported wrappers, never the inner `__kernel_write` or
-  `kernel_sendmsg_locked`. Hooking a wrapper is enough to catch LiME directly,
-  but hooking the inner function is strictly broader, since the wrapper calls
-  through it. **Open question, not a settled fact:** a report of
-  2026-09-25 states that `kernel_sendmsg_locked` was removed in 6.14 and only
-  `kernel_sendmsg` survives on the target kernel. That report also contradicts
-  its own version evidence, so the claim is recorded as **unverified** and is
-  settled by the pending symbol audit rather than assumed either way. No part of
-  P1 depends on it: P1 hooks `__kernel_write` by name and hooks no sendmsg
-  function at all. The `vfs_write` + `set_fs(KERNEL_DS)` form is compiled out
-  on kernels at or above 4.14.
+  the exported wrappers. **Settled by audit on `7.0.0-1012-aws`:
+  `kernel_sendmsg_locked` does not exist** — absent from kallsyms and absent
+  from `Module.symvers`, so no name to hook. `kernel_sendmsg` is present and
+  exported and is the hook target. This resolves the 2026-09-25 report in its
+  favour on this point. Hooking the wrapper is enough to catch LiME; there is no
+  inner function left below it to be more specific about. The `vfs_write` +
+  `set_fs(KERNEL_DS)` form is compiled out on kernels at or above 4.14.
 - **On kernels from 5.8, LiME reads each page with `copy_mc_to_kernel()`, not
   `copy_page()`** — the machine-check-tolerant copy, chosen so a bad frame does
   not panic the acquisition. It is `EXPORT_SYMBOL_GPL`, so it links and probes

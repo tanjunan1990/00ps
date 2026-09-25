@@ -44,7 +44,7 @@ So P1 also adds **one read-only observation probe on `__kernel_write`**. Justifi
 - It is one kprobe whose measured effect is bounded and removable: it is the first
   thing to drop if the host says it costs too much.
 
-Everything else in §7 (the `kernel_sendmsg_locked` hook, and both entry rewrites) and
+Everything else in §7 (the `kernel_sendmsg` hook, and both entry rewrites) and
 all of §8 stays in P2/P3.
 
 **Second decision:** P1 changes **no hook mechanism**. §4's per-hook table moves the
@@ -2367,7 +2367,7 @@ because P1 ships detection and not the response:
 
 ```
 | module to `__kernel_write` (also reached by `kernel_write`) | kernel export | **detect: implemented, P1**; poison: P2 |
-| module to `kernel_sendmsg_locked` (also reached by `kernel_sendmsg`) | kernel export | detect + poison, P2. Symbol existence unverified on 7.x — resolve from the symbol audit before P2 is planned; `kernel_sendmsg` if absent. |
+| module to `kernel_sendmsg` | kernel export | detect + poison, P2. Audit on 7.0.0-1012-aws confirmed `kernel_sendmsg_locked` does **not exist** — hook the wrapper. |
 ```
 
 - [ ] **Step 2: Update the status paragraph, with the experiment's numbers**
@@ -2447,7 +2447,7 @@ is labelled history, because it now describes a file that no longer exists."
 | §15 P1 scope | This plan |
 
 **Gaps, stated rather than implied covered:** §5's session grouping and recursion
-guard, §7's rewrites and the `kernel_sendmsg_locked` hook, §8 entirely, §9 entirely,
+guard, §7's rewrites and the `kernel_sendmsg` hook, §8 entirely, §9 entirely,
 §10 entirely, §11 entirely. All are assigned to P2–P6 by §15.
 
 **2. Placeholder scan.** No `TBD`, no "add error handling", no "similar to Task N".
