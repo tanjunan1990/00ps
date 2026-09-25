@@ -11,6 +11,10 @@
 #   make test       编译并运行策略单元测试(不需要内核,任何主机都能跑)
 
 obj-m += tripwire_lkm.o
+# Multi-file module: the module is named tripwire_lkm, so no source file may
+# be called tripwire_lkm.c (kbuild forbids a module sharing a name with one
+# of its sources). Hence tw_main.c, not tripwire_lkm.c.
+tripwire_lkm-y := tw_main.o tw_canary.o
 
 KVER  := $(shell uname -r)
 KDIR  := /lib/modules/$(KVER)/build

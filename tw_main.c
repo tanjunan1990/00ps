@@ -53,7 +53,14 @@
 #include <linux/kprobes.h>
 #include <linux/random.h>
 
+#include "tw_canary.h"
+
 #define TW_PATH_SZ      256
+
+/* The §6 signal 1 marker, planted once at load and held for the module's
+ * lifetime.  Its page is in the direct map, so it is present in a
+ * physical-memory image -- see tw_canary.h for why that matters. */
+static struct tw_canary tw_can;
 
 /* ---- detection tuning (mirrors tripwire.conf defaults, simplified) ------ */
 #define ACTOR_SLOTS     512
@@ -749,9 +756,23 @@ static int __init tw_init(void)
 {
 	int ret;
 
-	ret = tw_arm_open_hook();
-	if (ret)
+	/* Plant the content marker first: the export hook armed below reads
+	 * it, and a sensor that can be observed before its canary exists would
+	 * report "no content" for a dump that did in fact carry it. */
+	ret = tw_canary_init(&tw_can);
+	if (ret) {
+		pr_err("tripwire: cannot plant canary (%d) -- refusing to load "
+		       "rather than run a sensor whose content signal cannot fire\n",
+		       ret);
 		return ret;
+	}
+
+	ret = tw_arm_open_hook();
+	if (ret) {
+		/* Failing to load must not leak the marker's page. */
+		tw_canary_exit(&tw_can);
+		return ret;
+	}
 
 	/* Poison mode needs the read-path hooks.  If they cannot be armed,
 	 * fall back to plain blocking -- fail-safe is the louder response. */
@@ -804,6 +825,7 @@ static void __exit tw_exit(void)
 		unregister_kretprobe(&tw_krp_open);
 	}
 	unregister_kprobe(&tw_kp);
+	tw_canary_exit(&tw_can);
 	pr_info("tripwire: unloaded\n");
 }
 
