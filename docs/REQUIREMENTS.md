@@ -304,6 +304,62 @@ Known gaps carried into the design:
     response entirely.
 11. Kernel-mode acquisition detection remains **unmet**. It is the substance of
     the design that follows.
+12. **The canary is blind to compressed LiME.** Added 2026-09-25, from source
+    verification (below). LiME's `compress=1` zlib-deflates each page before it
+    is written, so the bytes crossing the export boundary are compressed and a
+    scan for the plaintext marker finds nothing. Signal 1 therefore cannot fire
+    against a compressed LiME acquisition; only signal 2 (the export boundary)
+    fires, and P1 does not permit the boundary signal to confirm on its own.
+    Consequence: compressed LiME is recorded as an **attempt**, not a success.
+    This is a documented gap, not a covered case. It is stated here so it is
+    never implied otherwise.
+
+### Acquisition tool internals, verified from source
+
+Recorded 2026-09-25. Verified by reading the source, not inferred from
+documentation. LiME: `504ensicsLabs/LiME` master at commit
+`7511bffe797df9d87ae4db853ef123745cc5bc2c`. These facts constrain which
+detection signals can work at all, so they belong in the requirements record
+rather than in a design section.
+
+- **LiME's main source file is `src/main.c`, not `src/lime_main.c`.** That path
+  has never existed in the repository. Any citation must use `src/main.c`.
+- **LiME reads memory without touching the filesystem.** It walks
+  `iomem_resource`, tests each range for System RAM, and for each page calls
+  `pfn_to_page()` then `kmap_local_page()`, copying into a single one-page
+  bounce buffer allocated with `__get_free_page(GFP_NOIO)`. It never opens
+  `/proc/kcore`, `/dev/mem`, or `/proc/<pid>/mem`, and never calls `ioremap`,
+  `__va`, or `page_address`. **Every path-based or open-based detection signal
+  is structurally blind to it**, including the baseline's entire open-hook
+  surface. Only the export boundary and content signals can reach it.
+- **LiME writes with `kernel_write` (disk) and `kernel_sendmsg` (network)** —
+  the exported wrappers, never the inner `__kernel_write` or
+  `kernel_sendmsg_locked`. Hooking the inner functions still catches it, since
+  the wrappers call through, and is strictly broader. The `vfs_write` +
+  `set_fs(KERNEL_DS)` form is compiled out on kernels at or above 4.14.
+- **LiME does not hide and does not self-unload.** No `delete_module()`, no
+  unlinking from the module list, no evasion of `/proc/modules`. Its cleanup
+  function is an empty body, so a successful acquisition leaves the module
+  loaded until an operator removes it. Its forensic claim rests on minimising
+  kernel/userspace interaction, not on concealment — it is trivially
+  detectable by cross-view comparison. This is relevant to Open item 6: the
+  baseline's module-load blocking is a genuine defence against LiME in the
+  ordering where the tripwire loads first, and is not redundant with the export
+  boundary, which covers the ordering where LiME loaded first.
+- **LiME runs the entire acquisition synchronously in the `insmod` process
+  context** — no kthread, no workqueue, no process-flag changes. During a LiME
+  dump `current` is therefore the operator's real task, and attribution yields
+  a real login uid and session id. LiME is the best-attributed member of the
+  acquisition set, not the worst; the unknown-actor case that the design's
+  `PF_KTHREAD` branch describes does not arise for it.
+- **LiME's `format` parameter does not change the write path.** `raw`, `lime`,
+  and `padded` differ only in the bytes emitted around each range, so one
+  boundary hook covers all three. `digest=<alg>` writes a second sidecar
+  through the same function; `compress=1` is the exception described in gap 12.
+- **LiME makes no attempt to detect or defeat kernel hooks** — no kprobe
+  awareness, no integrity self-check, no CR0/WP manipulation. It does not need
+  to: it evades read-side hooks by never calling hooked read paths. Its own
+  output calls are ordinary exported functions and are fully hookable.
 
 ## Status and related documents
 
