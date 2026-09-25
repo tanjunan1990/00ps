@@ -63,6 +63,7 @@
 #include <linux/jiffies.h>
 #include <linux/ratelimit.h>
 #include <linux/bitops.h>
+#include <linux/minmax.h>
 #include <linux/kprobes.h>
 #include <linux/random.h>
 
@@ -71,6 +72,11 @@
 #include "tw_attrib.h"
 
 #define TW_PATH_SZ      256
+
+/* §7's scan piece. The caller's buffer is read into stack-sized pieces so
+ * that a large export does not need a large on-stack buffer, and so that an
+ * unreadable page is detected per piece rather than failing the whole scan. */
+#define TW_SCAN_CHUNK   256
 
 /* The §6 signal 1 marker, planted once at load and held for the module's
  * lifetime.  Its page is in the direct map, so it is present in a
@@ -716,6 +722,111 @@ err_read:
 }
 
 /* ------------------------------------------------------------------ */
+/* §7, observation half -- the export boundary                         */
+/*                                                                     */
+/* __kernel_write is the inner function: kernel_write() calls it, so    */
+/* hooking the wrapper would be bypassable by calling the inner one     */
+/* directly.  LiME's write_vaddr_disk() reaches exactly this.           */
+/*                                                                     */
+/* kprobes resolve symbols through kallsyms, not the export table, so   */
+/* an unexported inner function is still hookable -- which is why this  */
+/* hook survives __kernel_write's narrowing to a module allowlist.      */
+/*                                                                     */
+/* Detect-only in P1: this hook records and never rewrites.  The entry  */
+/* rewrite is P2.                                                       */
+/*                                                                     */
+/* Attribution limit, and it belongs here rather than in tw_attrib.c    */
+/* because it is a property of the hook point: a kprobe's regs->ip is   */
+/* the probed instruction, which sits inside __kernel_write.  So §5     */
+/* question 1 answers "vmlinux" for every call on this route, and       */
+/* cannot name the module that called kernel_write() without unwinding  */
+/* the stack -- neither safe nor cheap from a kprobe, and a guess would  */
+/* be worse than the truth.  What the record carries instead is the      */
+/* *task*, which is still the difference between insmod and a kworker.   */
+/* §5 is working as specified here: a question that cannot be answered   */
+/* is recorded as what it is.                                           */
+/* ------------------------------------------------------------------ */
+
+static DEFINE_PER_CPU(struct tw_canary_state, tw_canary_st);
+
+/* Per-CPU, not per-task (§7).  The evidence sink writes through this same
+ * function; a per-task flag would miss a write issued from a worker acting
+ * on our behalf.  kprobes run with preemption disabled, so this_cpu_* is
+ * exact here. */
+static DEFINE_PER_CPU(int, tw_in_export_hook);
+
+static bool tw_kwrite_armed;
+
+/* ssize_t __kernel_write(struct file *file, const void *buf, size_t count,
+ *                        loff_t *pos)  -- rdi, rsi, rdx, rcx on x86_64. */
+static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
+{
+	const void *buf = (const void *)regs->si;
+	size_t count = (size_t)regs->dx;
+	struct tw_canary_state *st;
+	struct tw_signals s;
+	struct tw_attrib a;
+	struct tw_decision d;
+	u8 stack[TW_SCAN_CHUNK];
+	size_t off = 0;
+
+	/* Step 1, recursion guard (§7). */
+	if (this_cpu_read(tw_in_export_hook))
+		return 0;
+
+	/* A write too short to hold the marker cannot carry it, so it cannot
+	 * confirm and there is nothing here to observe.  This is the hot-path
+	 * budget, and it is a correctness bound rather than a heuristic: §6
+	 * makes content the only confirming signal, and content has a fixed
+	 * minimum length. */
+	if (count < TW_CANARY_LEN)
+		return 0;
+
+	this_cpu_write(tw_in_export_hook, 1);
+
+	tw_attrib_fill(&a, regs->ip);               /* step 3, §5 */
+	memset(&s, 0, sizeof(s));
+	s.boundary = true;          /* an export primitive, entered */
+	s.buffer_is_memory = false; /* P2's region test fills this */
+	st = this_cpu_ptr(&tw_canary_st);
+
+	/* Read the caller's buffer in stack-sized pieces.  A piece that cannot
+	 * be read is UNREADABLE, which is recorded as itself and never folded
+	 * into "no canary" (§13).  The scan state streams across pieces *and*
+	 * across calls, so a collector that writes in pieces smaller than the
+	 * marker is still caught. */
+	while (off < count) {
+		size_t c = min((size_t)TW_SCAN_CHUNK, count - off);
+		bool ok = !copy_from_kernel_nofault(stack,
+						    (const u8 *)buf + off, c);
+
+		s.content = tw_canary_match(&tw_can, st, stack, c, ok);
+		if (s.content != TW_CONTENT_ABSENT)
+			break;
+		off += c;
+	}
+
+	d = tw_policy_decide(&a, &s);               /* step 4, §6 */
+
+	/* Boundary fires on every call, so this always records: §6 gives
+	 * boundary no confirming power, and the classifier is what decides.
+	 * pr_warn_ratelimited bounds the volume, and the kernel prints its own
+	 * "N callbacks suppressed" line, which is §13's record of a dropped
+	 * event. */
+	tw_record("__kernel_write", &a, &s, &d);
+
+	this_cpu_write(tw_in_export_hook, 0);
+
+	/* Step 5, detect-only: no rewrite.  P2 adds it behind d.confirmed. */
+	return 0;
+}
+
+static struct kprobe tw_kp_kernel_write = {
+	.symbol_name = "__kernel_write",
+	.pre_handler = tw_pre_kernel_write,
+};
+
+/* ------------------------------------------------------------------ */
 /* Detection supplement: log module loads by name (LiME enters here)   */
 /*                                                                     */
 /* The module_load tracepoint is not exported on all kernels, so we    */
@@ -820,6 +931,27 @@ static int __init tw_init(void)
 		}
 	}
 
+	/* The export boundary. OPTIONAL, and deliberately so: it is the only
+	 * hook that can confirm in P1, but taking the whole sensor down when
+	 * one symbol is unprobeable would trade a partial sensor for none.
+	 * §4 rule 2 has it report its own failure, and the manifest below
+	 * makes the degradation visible -- a concealed sensor that failed to
+	 * arm is otherwise indistinguishable from a clean host (§13). */
+	ret = register_kprobe(&tw_kp_kernel_write);
+	if (ret) {
+		/* Task 2 ruling: -ENOENT says the symbol is absent from
+		 * kallsyms, which is a different fact from any other failure,
+		 * and the two must not be collapsed into one message. */
+		if (ret == -ENOENT)
+			pr_warn("tripwire: __kernel_write not in kallsyms -- "
+				"export-boundary detection DISABLED\n");
+		else
+			pr_warn("tripwire: __kernel_write unprobeable (%d) -- "
+				"export-boundary detection DISABLED\n", ret);
+	} else {
+		tw_kwrite_armed = true;
+	}
+
 	ret = register_kprobe(&tw_kp_module);
 	if (ret) {
 		pr_warn("tripwire: do_init_module unprobeable (%d) -- "
@@ -842,6 +974,13 @@ static int __init tw_init(void)
 				      : "available but OFF (block_modules=0)");
 	}
 
+	/* Capability manifest (Task 2 ruling).  A concealed sensor that failed
+	 * to arm looks exactly like a clean host, so what P1 armed is printed
+	 * rather than left to be inferred. */
+	pr_info("tripwire: capability manifest -- export boundary (optional, "
+		"the only confirming signal in P1): %s\n",
+		tw_kwrite_armed ? "ARMED (__kernel_write)" : "NOT ARMED");
+
 	pr_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
 	return 0;
@@ -853,6 +992,8 @@ static void __exit tw_exit(void)
 		unregister_kprobe(&tw_kp_load_module);
 	if (tw_modprobe_armed)
 		unregister_kprobe(&tw_kp_module);
+	if (tw_kwrite_armed)
+		unregister_kprobe(&tw_kp_kernel_write);
 	if (tw_poison_armed) {
 		unregister_kprobe(&tw_kp_close);
 		unregister_kretprobe(&tw_krp_pread64);
