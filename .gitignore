@@ -1,0 +1,23 @@
+# kbuild artifacts (out-of-tree module build)
+*.o
+*.ko
+*.mod
+*.mod.c
+*.symvers
+*.order
+.*.cmd
+.tmp_versions/
+Module.symvers
+modules.order
+
+# userspace test binaries
+tests/test_policy
+
+# fixture output
+*.img
+
+# macOS
+.DS_Store
+
+# SDD scratch workspace (ledger, briefs, review packages)
+.superpowers/

@@ -287,7 +287,7 @@ static void test_content_alone_confirms(void)
 	struct tw_decision d;
 
 	memset(&s, 0, sizeof(s));
-	s.content = true;
+	s.content = TW_CONTENT_PRESENT;
 
 	d = tw_policy_decide(&a, &s);
 	TW_CHECK(d.confirmed, "content alone must confirm");
@@ -359,7 +359,7 @@ static void test_self_is_never_acquisition(void)
 
 	a.owner = TW_OWNER_SELF;
 	memset(&s, 0, sizeof(s));
-	s.content = true;
+	s.content = TW_CONTENT_PRESENT;
 	s.boundary = true;
 
 	d = tw_policy_decide(&a, &s);
@@ -375,7 +375,7 @@ static void test_unknown_owner_does_not_suppress_content(void)
 
 	a.owner = TW_OWNER_UNKNOWN;
 	memset(&s, 0, sizeof(s));
-	s.content = true;
+	s.content = TW_CONTENT_PRESENT;
 
 	d = tw_policy_decide(&a, &s);
 	TW_CHECK(d.confirmed,

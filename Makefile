@@ -8,6 +8,7 @@
 #   make reload     卸载 + 重新编译 + 加载
 #   make check      显示 .ko 的 vermagic 与当前内核版本对比
 #   make dmesg      查看模块最近的内核日志
+#   make test       编译并运行策略单元测试(不需要内核,任何主机都能跑)
 
 obj-m += tripwire_lkm.o
 
@@ -29,6 +30,18 @@ check-headers:
 clean:
 	@if [ -d "$(KDIR)" ]; then $(MAKE) -C $(KDIR) M=$(PWD) clean; fi
 	@rm -f $(KO)
+	@rm -f tests/test_policy
+
+# 策略层单元测试。tw_policy.h 是唯一存放判定的地方,它在内核态和用户态
+# 都能编译,所以这些测试在任何有 C 编译器的主机上都能跑 —— 包括这台
+# 没有 Linux 内核的开发机。见 docs/superpowers/specs/ §4 规则 3。
+TWTEST := tests/test_policy
+
+test: $(TWTEST)
+	@./$(TWTEST)
+
+$(TWTEST): tests/test_policy.c tests/tap.h tw_policy.h
+	$(CC) -std=c99 -Wall -Wextra -I. -o $@ tests/test_policy.c
 
 check: all
 	@echo "--- 当前运行内核 ---"
@@ -63,4 +76,4 @@ reload: unload clean all
 dmesg:
 	@sudo dmesg | grep -i tripwire | tail -20
 
-.PHONY: all check-headers clean check load unload reload dmesg
+.PHONY: all check-headers clean check load unload reload dmesg test
