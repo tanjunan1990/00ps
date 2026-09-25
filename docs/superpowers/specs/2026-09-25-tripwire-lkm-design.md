@@ -728,6 +728,26 @@ kernel, or `kexec` past it. Detection and local evidence are the goals; this is
 not resistance to a stronger kernel. **Local evidence is not tamper-proof** — a
 root adversary can erase it inside the window §10 describes.
 
+**Coverage assumption.** The sensor detects a collector that *calls* a hookable
+function to read memory, or that exports through a kernel primitive the sensor
+hooks. A collector that dereferences the direct map in a plain load, or whose
+copy the compiler inlines, is not detectable at all — at any stage, by any
+mechanism available to a loadable kernel module. On x86_64 there is no fault to
+catch, because the linear map is fixed, present and writable and the kernel
+cannot un-present it without breaking itself; and a kprobe cannot watch a data
+access, since a kprobe sits on an instruction and there is no instruction that
+means "an acquisition happened". This is a bound on the claim, not a gap to
+close, and it is derived phase by phase in
+[ACQUISITION-METHODS.md](../../ACQUISITION-METHODS.md). That document is also
+where the coverage table lives: acquisition as a lifecycle with prerequisites,
+each phase mapped to what is observable from inside the guest.
+
+**Deployment condition.** On a host locked down in *confidentiality* mode the
+observables this design depends on are denied (`LOCKDOWN_KCORE`,
+`LOCKDOWN_KPROBES`, `LOCKDOWN_TRACEFS`, `LOCKDOWN_PERF`), as is the collector's
+eBPF route. Ubuntu and Debian default to *integrity* mode, where those
+observables survive, so the coverage claim is conditioned on the lockdown mode.
+
 **Out of scope, and labelled so wherever coverage is described:** hypervisor and
 VM introspection, DMA and PCIe devices, firmware, SMM and BMC, cold boot, and
 JTAG. These sit above the sensor's observation point — Styx below via the

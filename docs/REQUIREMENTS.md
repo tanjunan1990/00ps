@@ -318,31 +318,72 @@ an accuracy metric.
 
 ### Covered surface
 
-The requested scope is the widest enumerated surface, with gaps recorded rather
-than implied covered. "Poison" means the deceptive response is mechanically
-available at the export boundary; "detect" means the route is observable but the
-response is unresolved.
+**See [ACQUISITION-METHODS.md](ACQUISITION-METHODS.md).** That document is the
+coverage record: it sets out acquisition as a lifecycle with prerequisites, maps
+each phase to what is observable from inside a guest, and states which rows this
+project has delivered, which are assigned to a stage, and which are structurally
+unobservable.
 
-| Route | Class | Response |
+The table that stood here was a list of eighteen routes with a response column
+and no delivered-versus-planned distinction, so it read as coverage the project
+does not have. It was replaced rather than annotated, because the defect was the
+shape of the list rather than its entries: a route is not a method, and a method
+is observable at some phases and invisible at others. The project had already
+committed to the replacement — `LITERATURE-REVIEW.md` records the ACM survey
+(doi `10.1145/3759487`) as "the strongest taxonomy citation found for enumerating
+routes in `REQUIREMENTS.md`, and replaces the current unsourced list".
+
+Coverage in one table. **Delivered** means a hook fires today; **stage** names
+the plan that adds it; **unobservable** means no hook can fire, for a structural
+reason recorded in the source document.
+
+| Phase | Method | State |
 |---|---|---|
-| `/dev/mem`, `/dev/crash`, `/proc/kcore`, `/proc/<pid>/mem` | userspace, path | detect + poison |
-| `/proc/vmcore`, `/dev/vmcore` (kdump) | userspace, path | detect + poison |
-| `/proc/<pid>/pagemap` | userspace, path | detect + poison |
-| `/dev/kmem`, `/dev/port` | userspace, path | detect + poison |
-| `process_vm_readv` | userspace, syscall | detect + poison |
-| `ptrace`, `gcore` | userspace, syscall | detect + poison, partial |
-| `mmap` + `memcpy` | userspace, syscall | detect; poison only at page level |
-| `splice`, `sendfile`, `copy_file_range` | userspace, syscall | detect + poison |
-| `io_uring` reads | userspace, syscall | detect; poison unresolved |
-| fd inheritance, `SCM_RIGHTS` passing | userspace, descriptor | detect + poison once tracked |
-| module to `__kernel_write` (also reached by `kernel_write`) | kernel export | detect + poison |
-| module to `kernel_sendmsg` | kernel export | detect + poison. `kernel_sendmsg_locked` **does not exist** on 7.0 — audit-confirmed absent from kallsyms. Hook the wrapper. |
-| eBPF `bpf_probe_read_kernel` to perf buffer or map | kernel export | detect + poison |
-| module reading RAM via direct map or `kmap` | kernel internal | **not directly observable** — a memory load is not a call. Reached only by correlation with an export signal. |
-| `walk_system_ram_range`, `iomem_resource` walk | kernel internal | detect; response unresolved |
-| ftrace `kprobe_events` kernel read | kernel internal | detect; response unresolved |
-| `kexec`, `crash_kexec` | kernel internal | detect; response unresolved |
-| `crash` driver module | kernel | detect + poison |
+| Escalation | all | not a goal |
+| Module load | LiME-style module | delivered (P1) |
+| Module load | LEMON (no module to load) | P3 |
+| Read channel | `/dev/mem`, `/dev/crash`, `/proc/kcore`, `/proc/<pid>/mem` | delivered (P1) |
+| Read channel | `/proc/vmcore`, `/dev/vmcore`, `/proc/<pid>/pagemap`, `/dev/kmem`, `/dev/port` | **gap** — classifier-only, no new hook |
+| Read channel | `/proc/kallsyms`, `bpf()` | P3 |
+| Read channel | `process_vm_readv`, `ptrace`, `gcore` | unassigned |
+| Read channel | LiME (no channel to observe) | unobservable |
+| Enumeration | `/proc/iomem`, `/sys/firmware/memmap` | **gap** — classifier-only |
+| Enumeration | in-kernel `iomem_resource` walk | unobservable |
+| Enumeration | direct-map stride (LEMON) | P3 |
+| Reading frames | userspace reads on tracked fds | delivered (P1) |
+| Reading frames | LiME `copy_mc_to_kernel` per page | candidate — rate-and-shape signal |
+| Reading frames | LEMON `bpf_probe_read_kernel` per 2 MiB | P3 |
+| Reading frames | plain load, inlined copy, `mmap` + `memcpy` | **unobservable — see the assumption below** |
+| Export | kernel-initiated file write | delivered (P1) |
+| Export | kernel-initiated network (`kernel_sendmsg`) | P2 |
+| Export | eBPF map / ring buffer | P3 |
+| Export | userspace `write`/`send` after a map drain | unassigned, and unlinkable without provenance |
+| Cleanup | `delete_module` | **gap** — classifier-only |
+| Cleanup | DKOM unlink | unobservable (cross-view job) |
+
+Removed from this table and not replaced, because they were misclassifications
+rather than gaps: `splice`/`sendfile`/`copy_file_range` and `io_uring` reads are
+*transfer* mechanisms, not read channels, and they are observable only as the
+phase-6 export of whatever channel produced the data — the `SCM_RIGHTS` and fd
+inheritance rows likewise describe descriptor handling, not acquisition. The
+`crash` driver module row is the phase-2 module-load hook. `walk_system_ram_range`
+and `kexec` remain genuine detect-only routes with no hook and no assigned stage.
+
+**The coverage assumption this rests on.** Phase 5 is not a gap that better hooks
+close; it is a precondition on the collector. This sensor detects a collector
+that *calls* a hookable function to read memory, or that exports through a kernel
+primitive the sensor hooks. A collector that dereferences the direct map in a
+plain load, or whose copy is inlined by the compiler, is not detectable by this
+sensor at all — at any stage, by any mechanism available to a loadable kernel
+module. This belongs beside the trust assumption below, because it bounds what
+the sensor claims rather than describing work left to do.
+
+**Deployment condition.** On a host locked down in *confidentiality* mode the
+observables this sensor depends on are denied (`LOCKDOWN_KCORE`,
+`LOCKDOWN_KPROBES`, `LOCKDOWN_TRACEFS`, `LOCKDOWN_PERF`) — as is the collector's
+eBPF route. Ubuntu and Debian default to *integrity* mode instead, where those
+observables survive. A coverage claim is therefore conditioned on the lockdown
+mode, not universal.
 
 Out of scope, and to be labelled as such wherever coverage is described:
 hypervisor or VM introspection, DMA and PCIe devices, firmware, SMM and BMC,
