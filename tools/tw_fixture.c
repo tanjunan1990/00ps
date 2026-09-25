@@ -18,6 +18,7 @@
  *   ptr=<hex>       kernel virtual address to copy from
  *   len=<bytes>     how many bytes to export (default 4096)
  *   chunk=<bytes>   split into writes of this size (0 = one write)
+ *   pad=<bytes>     filler placed before the copied region in the buffer
  *   delay_s=<sec>   if non-zero, schedule instead of running in init
  *   file=<path>     export destination (default /tmp/tw-out.bin)
  *
@@ -54,6 +55,7 @@ static int  mode = 0;
 static unsigned long ptr;
 static unsigned int len = 4096;
 static unsigned int chunk;
+static unsigned int pad;
 static unsigned int delay_s;
 static char *file = "/tmp/tw-out.bin";
 
@@ -61,8 +63,15 @@ module_param(mode, int, 0444);
 module_param(ptr, ulong, 0444);
 module_param(len, uint, 0444);
 module_param(chunk, uint, 0444);
+module_param(pad, uint, 0444);
 module_param(delay_s, uint, 0444);
 module_param(file, charp, 0444);
+
+/* What actually leaves the machine: the filler plus the copied region. */
+static unsigned int tw_total(void)
+{
+	return pad + len;
+}
 
 static struct delayed_work tw_dwork;
 static u8 *tw_buf;
@@ -82,11 +91,12 @@ static int tw_export(void)
 	}
 
 	if (!chunk) {
-		n = kernel_write(f, tw_buf, len, &pos);
-		pr_info("tw_fixture: exported %u bytes in one write (%zd)\n", len, n);
+		n = kernel_write(f, tw_buf, tw_total(), &pos);
+		pr_info("tw_fixture: exported %u bytes in one write (%zd)\n",
+			tw_total(), n);
 	} else {
-		while (off < len) {
-			unsigned int c = min(chunk, len - off);
+		while (off < tw_total()) {
+			unsigned int c = min(chunk, tw_total() - off);
 
 			n = kernel_write(f, tw_buf + off, c, &pos);
 			if (n < 0)
@@ -94,7 +104,7 @@ static int tw_export(void)
 			off += c;
 		}
 		pr_info("tw_fixture: exported %u bytes in %u-byte chunks\n",
-			len, chunk);
+			tw_total(), chunk);
 	}
 
 	filp_close(f, NULL);
@@ -106,12 +116,17 @@ static void tw_fill_buffer(void)
 	if (!tw_buf)
 		return;
 
+	/* The filler is never host memory, so a match inside it is impossible
+	 * and its only job is to shift where the real bytes land. */
+	if (pad)
+		memset(tw_buf, 0x5a, pad);
+
 	if (mode == 1) {
 		/* Negative control: an export through the very same primitive,
 		 * carrying bytes that are not host memory. If the sensor
 		 * confirms this, it is confirming on the primitive rather than
 		 * on the content, which §6 forbids. */
-		get_random_bytes(tw_buf, len);
+		get_random_bytes(tw_buf + pad, len);
 		return;
 	}
 
@@ -119,15 +134,16 @@ static void tw_fill_buffer(void)
 	 * bad pointer must fail loudly here rather than oops the host. */
 	if (!ptr) {
 		pr_err("tw_fixture: mode=%d needs ptr=<kernel VA>\n", mode);
-		memset(tw_buf, 0, len);
+		memset(tw_buf + pad, 0, len);
 		return;
 	}
-	if (copy_from_kernel_nofault(tw_buf, (const void *)ptr, len)) {
+	if (copy_from_kernel_nofault(tw_buf + pad, (const void *)ptr, len)) {
 		pr_err("tw_fixture: cannot read %u bytes from %px\n", len, (void *)ptr);
-		memset(tw_buf, 0, len);
+		memset(tw_buf + pad, 0, len);
 		return;
 	}
-	pr_info("tw_fixture: copied %u bytes from %px\n", len, (void *)ptr);
+	pr_info("tw_fixture: copied %u bytes from %px at offset %u\n",
+		len, (void *)ptr, pad);
 }
 
 static void tw_work_fn(struct work_struct *w)
@@ -140,12 +156,13 @@ static void tw_work_fn(struct work_struct *w)
 
 static int __init tw_fixture_init(void)
 {
-	tw_buf = kzalloc(len, GFP_KERNEL);
+	tw_buf = kzalloc(tw_total(), GFP_KERNEL);
 	if (!tw_buf)
 		return -ENOMEM;
 
-	pr_info("tw_fixture: loaded (mode=%d ptr=%px len=%u chunk=%u delay_s=%u)\n",
-		mode, (void *)ptr, len, chunk, delay_s);
+	pr_info("tw_fixture: loaded (mode=%d ptr=%px len=%u chunk=%u pad=%u "
+		"delay_s=%u)\n",
+		mode, (void *)ptr, len, chunk, pad, delay_s);
 
 	if (delay_s) {
 		INIT_DELAYED_WORK(&tw_dwork, tw_work_fn);

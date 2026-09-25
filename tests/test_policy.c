@@ -252,6 +252,60 @@ static void test_content_unreadable_is_not_absent(void)
 		 "the tri-state must not collapse");
 }
 
+static void test_short_write_must_still_be_scanned(void)
+{
+	/* §7: every write is scanned, including one shorter than the marker.
+	 *
+	 * A 16-byte write cannot hold a 32-byte marker by itself, so skipping
+	 * it looks like a free optimisation. It is not one. Consecutive writes
+	 * form the marker between them, and the streaming state is exactly what
+	 * carries the pieces across. Skipping the first short write drops the
+	 * bytes the match needed, and the failure surfaces as a false negative
+	 * rather than as a check that did not run.
+	 *
+	 * tests/host/run.sh case C6 is this scenario end to end. This is the
+	 * rule that case depends on. */
+	TW_CHECK(tw_policy_scan_write(16),
+		 "a write shorter than the marker is scanned");
+	TW_CHECK(tw_policy_scan_write(TW_CANARY_LEN),
+		 "a write the length of the marker is scanned");
+	TW_CHECK(!tw_policy_scan_write(0), "an empty write has nothing to scan");
+}
+
+/*
+ * The marker does not have to begin at the start of a chunk.
+ *
+ * The existing split tests all deliver the marker from its first byte, at the
+ * start of the first buffer, so the marker's start always coincides with a
+ * chunk boundary. A collector's write chunks cut wherever its buffer size puts
+ * them, and the marker can start part-way into one with unrelated bytes in
+ * front of it. Joining the tail to only the bytes needed to complete the
+ * marker, at one alignment, finds the boundary case and misses this one -- a
+ * false negative in the only signal §6 lets confirm.
+ */
+static void test_canary_split_at_a_non_boundary_alignment(void)
+{
+	struct tw_canary_state st;
+	u8 buf[64];
+	size_t i;
+	enum tw_content seen = TW_CONTENT_ABSENT;
+
+	canary_fixture();
+	tw_canary_state_init(&st);
+
+	memset(buf, 0x41, sizeof(buf));
+	memcpy(buf + 16, fixed_canary, TW_CANARY_LEN);   /* spans bytes 16..47 */
+
+	/* 16-byte chunks, as the fixture's chunk=16 produces. Bytes 16..31 and
+	 * 32..47 fall in different chunks, and neither chunk begins at 16. */
+	for (i = 0; i < sizeof(buf) && seen == TW_CONTENT_ABSENT; i += 16)
+		seen = tw_canary_scan_stream(fixed_canary, &st,
+					     buf + i, 16, true);
+
+	TW_CHECK(seen == TW_CONTENT_PRESENT,
+		 "a marker starting part-way into a chunk is still found");
+}
+
 int main(void)
 {
 	/* No hand-maintained test count: TW_DONE() prints the plan line from
@@ -270,6 +324,8 @@ int main(void)
 	test_canary_split_across_many_small_buffers();
 	test_canary_absent_is_absent();
 	test_content_unreadable_is_not_absent();
+	test_short_write_must_still_be_scanned();
+	test_canary_split_at_a_non_boundary_alignment();
 
 	TW_DONE();
 }

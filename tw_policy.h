@@ -284,16 +284,32 @@ tw_canary_scan_stream(const u8 *canary, struct tw_canary_state *st,
 		return TW_CONTENT_UNREADABLE;
 
 	/* 1. A match that spans the boundary between the previous buffer's
-	 *    tail and this one's head. */
+	 *    tail and this one's head.
+	 *
+	 *    Every alignment in the joined window is checked, not only the one
+	 *    that begins exactly at the boundary. The marker can start part-way
+	 *    into the tail with unrelated bytes in front of it, because a
+	 *    collector's write chunks cut wherever its buffer size puts them.
+	 *    Joining only the bytes needed to complete the marker tests a single
+	 *    alignment, which finds the boundary case and silently misses the
+	 *    rest -- a false negative in the one signal that is allowed to
+	 *    confirm (§6). */
 	carried = st->taillen;
 	if (carried) {
-		size_t need = TW_CANARY_LEN - carried;
-		u8 joined[TW_CANARY_LEN];
+		/* Only the first (TW_CANARY_LEN - 1) bytes of this buffer can
+		 * complete a marker that began in the tail. */
+		size_t head = len < TW_CANARY_LEN - 1 ? len : TW_CANARY_LEN - 1;
+		u8 joined[2 * TW_CANARY_LEN];
+		size_t total = carried + head;
+		size_t j;
 
-		if (len >= need) {
-			memcpy(joined, st->tail, carried);
-			memcpy(joined + carried, p, need);
-			if (tw_memcmp_eq(joined, canary, TW_CANARY_LEN))
+		memcpy(joined, st->tail, carried);
+		memcpy(joined + carried, p, head);
+
+		for (j = 0; j + TW_CANARY_LEN <= total; j++) {
+			if (joined[j] != canary[0])
+				continue;
+			if (tw_memcmp_eq(joined + j, canary, TW_CANARY_LEN))
 				return TW_CONTENT_PRESENT;
 		}
 	}
@@ -337,6 +353,26 @@ tw_canary_scan_stream(const u8 *canary, struct tw_canary_state *st,
 	}
 
 	return TW_CONTENT_ABSENT;
+}
+
+/*
+ * §7 — must this export be scanned?
+ *
+ * Every write, including one shorter than the marker. A 16-byte write cannot
+ * hold a 32-byte marker by itself, so skipping short writes looks like a free
+ * optimisation. It is not one: consecutive writes form the marker between
+ * them, and the streaming state above is what carries the pieces across.
+ * Skipping a short write drops the bytes the match needed, so the cost of the
+ * shortcut is a false negative rather than a check that did not run -- the
+ * wrong way to fail, and invisible in any test that only looks for alerts.
+ *
+ * This is why the hot-path budget on the export hook is not a length filter.
+ * It is the bounded scan chunk and the per-CPU state: the work is capped, but
+ * no write is ever ignored.
+ */
+static inline bool tw_policy_scan_write(size_t count)
+{
+	return count != 0;
 }
 
 /* ------------------------------------------------------------------ */

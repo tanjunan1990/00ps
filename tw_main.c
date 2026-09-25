@@ -774,12 +774,12 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	if (this_cpu_read(tw_in_export_hook))
 		return 0;
 
-	/* A write too short to hold the marker cannot carry it, so it cannot
-	 * confirm and there is nothing here to observe.  This is the hot-path
-	 * budget, and it is a correctness bound rather than a heuristic: §6
-	 * makes content the only confirming signal, and content has a fixed
-	 * minimum length. */
-	if (count < TW_CANARY_LEN)
+	/* A write shorter than the marker is NOT skipped, and the reason is the
+	 * streaming state: consecutive writes form the marker between them, so
+	 * ignoring a short one drops the bytes the match was waiting for.  The
+	 * budget here is the bounded scan chunk below, not a length filter --
+	 * see tw_policy_scan_write(), and case C6 in tests/host/run.sh. */
+	if (!tw_policy_scan_write(count))
 		return 0;
 
 	this_cpu_write(tw_in_export_hook, 1);
