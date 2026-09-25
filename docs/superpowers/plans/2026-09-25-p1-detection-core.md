@@ -1180,6 +1180,7 @@ the test fixture; P4 (§9) removes that line."
 
 **Files:**
 - Create: `tw_attrib.h`, `tw_attrib.c`
+- Modify: `Makefile` — add `tw_attrib.o` to `tripwire_lkm-y` (Step 3)
 
 **Interfaces:**
 - Consumes: `tw_policy.h` — `struct tw_attrib`, `enum tw_owner`, `enum tw_task`.
@@ -1449,7 +1450,18 @@ void tw_attrib_format(char *out, size_t outlen, const struct tw_attrib *a)
 }
 ```
 
-- [ ] **Step 3: Check it compiles against the target kernel**
+- [ ] **Step 3: Add the new object to the module in the Makefile**
+
+kbuild compiles **only** the objects named in `<module>-y`. A source file that is
+not listed is never compiled at all, so the next step's `make` would report success
+without having looked at this file — the step would pass vacuously, which is worse
+than failing. Task 2 needed the same wiring for the same reason.
+
+```make
+tripwire_lkm-y := tw_main.o tw_canary.o tw_attrib.o
+```
+
+- [ ] **Step 4: Check it compiles against the target kernel**
 
 Everything above is version-sensitive, so this is the step that finds out. Run on the
 EC2 host:
@@ -1461,7 +1473,8 @@ make
 
 Expected: `tripwire_lkm.ko` built. Likely failures and what they mean:
 
-- `sprint_symbol` implicit declaration → add `#include <linux/kallsyms.h>`.
+- `sprint_symbol` implicit declaration → `#include <linux/kallsyms.h>` is required
+  and is already listed above; if this fires, the include list was truncated.
 - `Unknown symbol <name> (err -2)` at **insmod**, before any of this file runs →
   a symbol this module *references* is unexported on this kernel. Check it
   against `Module.symvers`; see REQUIREMENTS.md § Portability, and prefer an
@@ -1474,10 +1487,10 @@ Expected: `tripwire_lkm.ko` built. Likely failures and what they mean:
   corresponding task kinds simply never appear on that kernel; record that as a
   coverage limitation.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add tw_attrib.h tw_attrib.c
+git add tw_attrib.h tw_attrib.c Makefile
 git commit -m "feat(attrib): four-question attribution (§5)
 
 sprint_symbol answers whose code ran, which the baseline never asked.
