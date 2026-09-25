@@ -1,0 +1,316 @@
+# Project requirements and scope record
+
+Updated: 2026-09-25.
+
+## Stated project objective
+
+The project owner's intended objective is to **accurately detect and deter
+volatile data acquisition on Linux**, rather than merely detect and alert.
+This records the requested scope; it is not a claim that either accuracy or
+deterrence has been demonstrated. A detection-only proposal does not fully
+represent the owner's intended project.
+
+The original framing includes anti-forensics use by threat actors. This document
+records that context but does not specify mechanisms for obstructing forensic
+examination, concealing evidence, or destroying volatile data.
+
+## Required capability: accurate kernel-mode acquisition detection
+
+The tool must accurately detect memory acquisition performed by Linux kernel
+code, including acquisition modules that copy RAM and export it to a file or
+network connection without reading through the currently watched userspace
+memory interfaces. This is a required project capability, not optional future
+work. Its implementation and accuracy have not yet been demonstrated.
+
+Functional and evidence requirements:
+
+- Detection must be based on evidence of acquisition behavior. A module-load
+  attempt, successful module load, module name, or generic disk/network activity
+  alone must not be classified as confirmed kernel-mode acquisition.
+- Cover acquisition during module initialization and acquisition initiated later
+  by an already-loaded module, including one loaded before the sensor starts.
+  Observe acquisition occurring after monitoring begins; retrospective detection
+  of a completed capture is not implied.
+- Include kernel-to-file and kernel-to-network acquisition paths in the supported
+  evaluation. Detection must not require a userspace read of `/dev/mem`,
+  `/dev/crash`, `/proc/kcore`, or `/proc/<pid>/mem`.
+- Report the observed evidence, acquisition route, timestamps, and responsible
+  module or execution context where attribution is supported. Mark unknown
+  attribution explicitly, including work performed by kernel workers.
+- Distinguish attempts, successful operations, and inferred acquisition. Do not
+  report requested lengths as successfully acquired bytes or infer successful
+  image creation solely from an alert.
+- Expose missing probes, unsupported acquisition paths, and event loss as
+  visibility limitations; do not present unavailable monitoring as a clean result.
+
+Acceptance and validation requirements:
+
+- Define a reproducible matrix of supported Linux kernels, acquisition methods,
+  collector versions, and configurations before claiming this requirement met.
+- Exercise module-initialization capture, delayed capture by an already-loaded
+  module, file output, network output, and partial/slow acquisition. Include a
+  controlled test whose capture bypasses all currently watched memory interfaces.
+- Compare against ordinary module loading/unloading, driver activity, and bulk
+  disk/network workloads that do not acquire a memory image. Include failed
+  module-load attempts as negative cases.
+- Establish ground truth independently of the tripwire alert. Report true/false
+  positives and negatives, precision, recall, detection latency, event loss, and
+  overhead across repeated runs, retaining commands, configurations, and logs.
+- Set numerical accuracy and latency acceptance targets before evaluation and
+  report results against them. No numerical target or achieved accuracy is
+  asserted by this scope update.
+
+The implementation design must explicitly state its trust assumptions. Detecting
+kernel-mode collectors does not by itself establish resistance to a kernel that
+actively tampers with the sensor. Hypervisor-, DMA-, and firmware-based acquisition
+are separate coverage questions and must not be claimed as supported without
+their own design and validation.
+
+**Current status: unmet.** The implementation in this workspace is
+[`tripwire_lkm.c`](../tripwire_lkm.c) v0.4, a kernel module. It scores
+userspace acquisition behaviour on three namespaces and poisons reads on the
+four physical/process memory paths. It does **not** detect kernel-internal
+memory copying or export: it has no probe on `kernel_write`, `kernel_sendmsg`,
+or any other export primitive, and it performs no code-owner attribution, so a
+module that copies RAM and writes it out is invisible to it.
+
+Module-load logging and module-load blocking do not satisfy this requirement.
+They act on a module's entry and not on its behaviour, and neither observes a
+copy or an export. Module-load telemetry is supplementary evidence at best.
+
+What the baseline does do, and every gap read off its source, is recorded in
+[IMPLEMENTATION-BASELINE.md](IMPLEMENTATION-BASELINE.md).
+
+## Documentation and evaluation requirements
+
+- Distinguish intended capabilities, implemented behavior, and experimentally
+  verified outcomes throughout the proposal and report.
+- Define the supported Linux environment and the acquisition methods included
+  in any evaluation. Do not imply universal coverage.
+- Treat accuracy as an empirical question. Report false positives and false
+  negatives against clearly labeled acquisition and ordinary administrative
+  workloads, with reproducible configurations and retained results.
+- Report detection latency separately from classification accuracy. An alert
+  does not establish that collection was prevented.
+- Keep detection and deterrence claims separate. Existing response behavior or
+  a change in runtime does not by itself establish successful deterrence.
+- Explain that observed behavior alone does not establish a collector's intent
+  or authorization.
+- Preserve historical measurements as historical evidence, rather than claiming
+  they validate the current version.
+
+## Scoping decisions, 2026-09-25
+
+Recorded from a design conversation. These define requested scope for the next
+iteration. None is an implemented or verified capability, and none changes the
+status statements above.
+
+### Target environment
+
+- Development and validation host: **x86_64 Ubuntu on EC2**, matching the
+  historical validation host. Migration to a local Ubuntu VM is expected later.
+- **No arm64 port.** x86_64 syscall conventions and symbol names remain the
+  implementation target. Portable anchors are preferred where they cost nothing,
+  so the later VM move is cheap.
+- The current development host is arm64 macOS and cannot build or load a kernel
+  module. No Linux measurement is possible until a suitable host is available.
+
+### Implementation approach
+
+Requested posture, recorded 2026-09-25:
+
+- The sensor is a **loadable kernel module**. It is not a userspace program and
+  it is not eBPF-based. The previous userspace POC was built on bcc and eBPF;
+  that approach is not carried forward. "eBPF was used by the previous POC" is
+  not a reason to use it here.
+- It uses **three observation mechanisms, for different jobs**: tracepoints and
+  kprobes for payload access and export-boundary interception, and **LSM hooks
+  for attribution**, because kernel-initiated actions never appear at a syscall
+  tracepoint. Both halves are required; neither substitutes for the other. See
+  Section 1 of [DESIGN-NOTES.md](DESIGN-NOTES.md) for why.
+
+**eBPF-based acquisition is a detection target.** This is a separate matter from
+the point above, and the two must not be conflated. LEMON (DFRWS EU 2026)
+acquires volatile memory through eBPF without loading any kernel module, without
+code signing, and while bypassing Secure Boot and Kernel Lockdown integrity
+checks, writing the standard LiME image format to local storage or over the
+network. Its stated motivation is that module-based tools such as LiME and AVML
+are no longer viable on hardened systems because module loading is restricted.
+
+Three consequences are recorded because they contradict assumptions carried from
+the earlier POC:
+
+- Blocking module loads does not affect this route. There is no module to block.
+- Concealment from `/proc/modules` and `/sys/module/` does not hide the sensor
+  from this route.
+- Code-owner attribution via `__module_address` attributes nothing, because no
+  module executes the reads.
+
+An eBPF program reading kernel memory is, by construction, kernel code performing
+memory acquisition, and therefore falls inside the required capability stated at
+the top of this document. It is assigned **its own work stage**, not treated as
+an edge case or a documented gap.
+
+**Risk to verify before commitment:** under the BPF JIT, some helper functions
+may be inlined rather than called, leaving no function entry to hook. The shape
+of this stage depends on that answer, and it can only be settled on the target
+kernel.
+
+### Response model: deceptive, not overt
+
+Acquiring software must appear to succeed. The call must return success, the
+output must have the expected size and a plausible structure, and the acquired
+bytes must be worthless. Where a collector stages memory in a buffer and then
+exports it, the source buffer is rewritten at export entry so the kernel copies
+junk in place of RAM.
+
+- Overt denial is a **fallback**, used only where poisoning is not mechanically
+  possible. It is visible to the collector, and is a deviation from the requested
+  posture rather than an equivalent to it.
+- This generalises the existing `poison` module parameter from memory-channel
+  opens to the whole covered surface.
+
+**Proposed, not yet ratified.** Poison is gated behind a confirmed acquisition
+classification and never fires on a suspicion, with detect-only as a
+first-class mode. The reason is asymmetric cost: a false positive on the
+userspace tool ruins one dump that was going to be worthless anyway, while a
+false positive at a kernel export primitive corrupts legitimate kernel data on
+its way to disk. Under this model, specificity is a safety property and not only
+an accuracy metric.
+
+### Covered surface
+
+The requested scope is the widest enumerated surface, with gaps recorded rather
+than implied covered. "Poison" means the deceptive response is mechanically
+available at the export boundary; "detect" means the route is observable but the
+response is unresolved.
+
+| Route | Class | Response |
+|---|---|---|
+| `/dev/mem`, `/dev/crash`, `/proc/kcore`, `/proc/<pid>/mem` | userspace, path | detect + poison |
+| `/proc/vmcore`, `/dev/vmcore` (kdump) | userspace, path | detect + poison |
+| `/proc/<pid>/pagemap` | userspace, path | detect + poison |
+| `/dev/kmem`, `/dev/port` | userspace, path | detect + poison |
+| `process_vm_readv` | userspace, syscall | detect + poison |
+| `ptrace`, `gcore` | userspace, syscall | detect + poison, partial |
+| `mmap` + `memcpy` | userspace, syscall | detect; poison only at page level |
+| `splice`, `sendfile`, `copy_file_range` | userspace, syscall | detect + poison |
+| `io_uring` reads | userspace, syscall | detect; poison unresolved |
+| fd inheritance, `SCM_RIGHTS` passing | userspace, descriptor | detect + poison once tracked |
+| module to `__kernel_write` (also reached by `kernel_write`) | kernel export | detect + poison |
+| module to `kernel_sendmsg_locked` (also reached by `kernel_sendmsg`) | kernel export | detect + poison |
+| eBPF `bpf_probe_read_kernel` to perf buffer or map | kernel export | detect + poison |
+| module reading RAM via direct map or `kmap` | kernel internal | **not directly observable** — a memory load is not a call. Reached only by correlation with an export signal. |
+| `walk_system_ram_range`, `iomem_resource` walk | kernel internal | detect; response unresolved |
+| ftrace `kprobe_events` kernel read | kernel internal | detect; response unresolved |
+| `kexec`, `crash_kexec` | kernel internal | detect; response unresolved |
+| `crash` driver module | kernel | detect + poison |
+
+Out of scope, and to be labelled as such wherever coverage is described:
+hypervisor or VM introspection, DMA and PCIe devices, firmware, SMM and BMC,
+cold boot, and JTAG. These sit above the sensor's observation point and require
+their own design and validation before any claim is made.
+
+Stated trust assumption: an adversary with root can unload the sensor, patch the
+kernel, or `kexec` past it. Detection and local evidence are the goals; this is
+not resistance to a stronger kernel.
+
+### Concealment
+
+Requested posture: **fully concealed**. The sensor must not be discoverable
+through the ordinary inspection surfaces an examiner would use. This is a
+deliberate design requirement. It is also the one part of the project that the
+2026-09-23 scope clarification above declined to specify, so it is recorded here
+as new scope.
+
+Concealment is a spectrum, and the design must enumerate which inspection vectors
+are closed and which remain open. Candidates include `/proc/modules` and
+`lsmod`, the `/sys/module/` tree, `dmesg` and `/dev/kmsg`, `/proc/kallsyms`,
+`/sys/kernel/debug/kprobes/list` — which lists registered kprobes, including the
+sensor's own — `/proc/vmallocinfo`, and the kernel taint flag. Unclosed vectors
+are recorded as gaps, consistent with the reporting requirement above.
+
+This conflicts with the requirement that missing probes and unavailable
+monitoring be reported rather than silently absent: a concealed sensor that
+failed to attach a probe is indistinguishable from a clean host. The proposed
+resolution is an **authenticated status channel** — the sensor reports its own
+attachment status and its gaps, but only to a caller presenting a secret
+established at load time. Not silently absent; absent unless asked correctly.
+This is proposed, not ratified.
+
+### Ground truth and fixtures
+
+Validation requires a controlled collector that bypasses every watched interface,
+as demanded above. Requested approach, in order:
+
+1. A minimal purpose-built **fixture module** under project control, walking
+   physical RAM and exporting to both a file and a socket. It supplies the
+   parameterised cases the evaluation matrix needs — init-time versus delayed
+   capture, file versus network output, fast versus partial — and its behaviour
+   is the ground truth.
+2. Microsoft LiME as an **external-validity confirmation**, not as the primary
+   fixture. It is not controllable, and it does not naturally exercise the
+   already-resident-module case.
+
+Negative cases are part of the same work: ordinary module load and unload,
+driver activity, benign bulk disk and network writes, and failed module loads.
+
+### Open items
+
+**This is the single list.** Other documents point here rather than repeating
+it. An item leaves this list when the decision is recorded above, not when it is
+discussed.
+
+Unresolved decisions:
+
+1. **How behaviour is classified as acquisition.** The hardest question in the
+   project, and design §3. The baseline's 2-of-3 namespace rule is inherited and
+   unvalidated; it is a starting point, not an answer.
+2. **How far concealment must go.** Hiding from `/proc/modules` and
+   `/sys/module/` alone is the exact fingerprint that catches every wild DKOM
+   rootkit in the cross-view literature. Closing the remaining structures raises
+   both effort and the risk of kernel instability. Undecided whether to close
+   all of them or close the practical ones and document the rest.
+3. **Whether junk should be zeros or random bytes.** The baseline defaults to
+   zeros, arguing they read as ordinary unmapped memory.
+4. **What numbers the evaluation commits to.** Target precision, recall,
+   latency, and overhead, to be fixed *before* measurement.
+5. **The form of the deliverable.** No deadline was set on 2026-09-25, so scope
+   is fixed by this document rather than by a date.
+6. **Whether the baseline's overt module-load blocking is kept.** It returns
+   `-EPERM` to every later module load, which is visible to the caller and
+   contradicts the deceptive response model. It also blocks legitimate modules,
+   which is a wide false-positive surface. Keeping, replacing, or dropping it are
+   all open.
+
+Unverified assumptions, each of which changes a design section if wrong:
+
+7. **Whether a directly registered tracepoint is invisible to tracefs.** The
+   concealment strategy rests on this, and it is a spine test.
+8. **Whether BPF helper functions remain individually hookable under the BPF
+   JIT.** If they are inlined, the eBPF stage changes shape.
+9. **Poison-safety constraint — adopted 2026-09-25.** Poison is gated behind a
+   confirmed classification, and detect-only is a first-class mode. Adopted when
+   the design sections were approved, because every section touching the response
+   assumes it; previously recorded here as proposed. The reason is asymmetric
+   cost: a false positive at a kernel export primitive corrupts legitimate kernel
+   data on its way to disk. `confirmed` is defined in the design spec and is
+   never a suspicion, a single signal, or a volume threshold.
+
+Known gaps carried into the design:
+
+10. Read-path coverage in the baseline is `read` and `pread64` only. `readv`,
+    `splice`, `sendfile`, `copy_file_range`, and `mmap` bypass the deceptive
+    response entirely.
+11. Kernel-mode acquisition detection remains **unmet**. It is the substance of
+    the design that follows.
+
+## Status and related documents
+
+The [project briefing](PROJECT-BRIEFING.md) describes the existing implementation
+and its limitations. The [source audit](SOURCE-AUDIT.md) and
+[historical validation](HISTORICAL-VALIDATION.md) distinguish reviewed behavior
+from earlier reported experiments.
+
+This is a scope and evaluation requirements record, not a completed functional
+specification for deterrence. No implementation changes accompany this update.
