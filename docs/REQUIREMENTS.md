@@ -170,9 +170,12 @@ comparable project does.
   same principle as `TW_CONTENT_UNREADABLE` never being reported as
   `TW_CONTENT_ABSENT`, extended from a failed scan to a failed install.
 - **Hook symbols must be audited on the target before the design is frozen.**
-  `__module_address` is the attribution primitive P1's design calls directly,
-  and LKRG failed to load on a real distribution with
-  `Unknown symbol __module_address (err -2)`. The `EXPORT_SYMBOL_FOR_MODULES()`
+  `__module_address` was the attribution primitive P1's design called directly;
+  LKRG failed to load on a real distribution with
+  `Unknown symbol __module_address (err -2)`, and the audit below found the same
+  symbol unexported on this project's own target — so the design no longer uses
+  it. This is the requirement working as intended, not a defect found late. The
+  `EXPORT_SYMBOL_FOR_MODULES()`
   mechanism (introduced 6.16 as `EXPORT_SYMBOL_GPL_FOR_MODULES`, renamed 6.17)
   narrows a symbol to named modules only; a symbol so narrowed is unlinkable to
   any other module. `__kernel_write` is narrowed to `"autofs4"` from 7.2. An
@@ -186,8 +189,25 @@ comparable project does.
   not link `__kernel_write`; it names the string in `.symbol_name` and lets kprobe
   resolve it. The 7.2 export narrowing therefore does not touch P1 at all, and
   neither would a future narrowing of any other hook. Only a symbol the module
-  *references* is at risk — which is `__module_address` alone, and that is the one
-  the audit must settle.
+  *references* is at risk — and after the audit, exactly one was.
+
+  **Settled on the target, 2026-09-25 (`7.0.0-1012-aws`).** `__module_address`,
+  `__module_text_address`, `kallsyms_lookup`, `kallsyms_lookup_name`,
+  `kallsyms_on_each_symbol`, `module_address_lookup` and `lookup_symbol_name` are
+  all present in kallsyms and **not one of them is exported**. Of every function
+  that answers "whose code is this address", exactly one is available to a module:
+  **`sprint_symbol()`** (`EXPORT_SYMBOL_GPL`). It writes
+  `<func>+<off>/<size> [<modname>]` for module code, and the same string without
+  the bracket for core kernel, so the trailing bracket *is* the answer. The format
+  is byte-identical in 5.15, 6.12 and 7.0, which makes it both the only option and
+  a stable one. Its module lookup never sleeps — RCU in 7.0,
+  `preempt_disable()` in 5.15 — so it is legal from a kprobe. **P1 therefore
+  attributes with `sprint_symbol()` and references no unexported symbol at all.**
+  `copy_from_kernel_nofault` is likewise exported and is the safe-read primitive.
+  The general lesson, worth keeping: when a lookup function is unavailable, look
+  for an *exporter* of the same information that has a reason to be public —
+  `sprint_symbol()` exists for oops printing, which is why it survives when the
+  primitives it wraps do not.
 
 - **Not every hookable-looking name is a symbol.** Some names in the kernel are
   `static inline` functions or macros in a header, and so appear nowhere in

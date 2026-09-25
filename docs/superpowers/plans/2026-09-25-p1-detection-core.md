@@ -16,7 +16,7 @@ unit-tested on the development laptop instead of only on a live kernel.
 P1 is **detect-only**: it adds no poisoning. The existing poison engine is untouched.
 
 **Tech Stack:** C99. Out-of-tree Linux kbuild (`obj-m`) against Ubuntu kernel headers.
-`kprobes`/`kretprobes`, `__module_address`, audit identity, PID namespaces. Tests: a
+`kprobes`/`kretprobes`, `sprint_symbol`, audit identity, PID namespaces. Tests: a
 20-line dependency-free assertion header plus a shell harness on the host.
 
 **Spec:** [`docs/superpowers/specs/2026-09-25-tripwire-lkm-design.md`](../specs/2026-09-25-tripwire-lkm-design.md)
@@ -110,7 +110,7 @@ to bite a person using this software. Each line names where its test lives.
    kworker's `comm` kept as context. *Test: host case C2, `delay_s=5` (Task 8).*
 4. **A module exporting memory during its own `init_module`.** `REQUIREMENTS.md`
    specifically demands init-time capture, and §5 complication 3 says the module's
-   name may not resolve yet. Expected: attributed if `__module_address` can resolve
+   name may not resolve yet. Expected: attributed if `sprint_symbol` can resolve
    it, otherwise recorded as unknown *with the reason*, never as vmlinux. *Test: host
    cases C1 (`delay_s=0`) versus C2 (`delay_s=5`) (Task 8).*
 5. **`auid` is unset (4294967295) for kernel-initiated and systemd-initiated actions**
@@ -1228,7 +1228,6 @@ void tw_attrib_format(char *out, size_t outlen, const struct tw_attrib *a);
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/sched/task.h>
-#include <linux/module.h>
 #include <linux/audit.h>
 #include <linux/uidgid.h>
 #include <linux/nsproxy.h>
@@ -1236,35 +1235,74 @@ void tw_attrib_format(char *out, size_t outlen, const struct tw_attrib *a);
 #include <linux/mnt_namespace.h>
 #include <linux/ipc_namespace.h>
 #include <net/net_namespace.h>
+#include <linux/kallsyms.h>
 #include <linux/string.h>
 
 #include "tw_attrib.h"
 
-/* Q1 — whose code ran. */
+/* Q1 — whose code ran.
+ *
+ * sprint_symbol() is the one owner lookup the kernel still exports. Verified
+ * against the source in 5.15, 6.12 and 7.0: EXPORT_SYMBOL_GPL in all three,
+ * and byte-identical output in all three --
+ *     "<func>+<off>/<size>"                core-kernel code
+ *     "<func>+<off>/<size> [<modname>]"    module code
+ * so the trailing bracket is the whole answer. The same call also yields the
+ * name of the function *inside* the module ("lime_write"). P1 discards it --
+ * the record carries the module name only -- but it is recorded here for
+ * P2/P3, when the record format is revisited: naming the module's own
+ * function is stronger evidence than naming the module alone, and it costs
+ * one more field.
+ *
+ * Why not __module_address(): it is in kallsyms on 7.0 but NOT in
+ * Module.symvers, so it does not fail at runtime -- it fails at *load*, with
+ * "Unknown symbol __module_address (err -2)", the exact failure LKRG hit.
+ * Not one line of this file would run, so no fallback here could catch it.
+ * Measured on the target, 2026-09-25.
+ *
+ * Context safety: the module lookup behind sprint_symbol() never sleeps. In
+ * 7.0 it takes an RCU read lock (kernel/module/kallsyms.c,
+ * module_address_lookup() -> guard(rcu)); in 5.15 the same function takes
+ * preempt_disable(). A kprobe already runs with preemption disabled, so both
+ * are legal. Only module_kallsyms_on_each_symbol() takes module_mutex, and
+ * this path does not reach it.
+ */
 static void tw_attrib_owner(struct tw_attrib *a, unsigned long ip)
 {
-	struct module *mod;
+	char buf[KSYM_SYMBOL_LEN];
+	size_t len;
+	char *open;
 
-	if (!ip) {
-		a->owner = TW_OWNER_UNKNOWN;
+	a->owner = TW_OWNER_UNKNOWN;
+	if (!ip)
+		return;
+
+	sprint_symbol(buf, ip);
+	len = strlen(buf);
+
+	/* Unresolvable: sprint_symbol() writes the bare address, "0x...". */
+	if (len < 2 || (buf[0] == '0' && buf[1] == 'x'))
+		return;
+
+	/* The module annotation is always the final thing written, so a
+	 * string not ending in ']' resolved to the core kernel. */
+	if (buf[len - 1] != ']') {
+		a->owner = TW_OWNER_VMLINUX;
 		return;
 	}
-
-	/* __module_address() requires either the module mutex or preemption
-	 * disabled (it calls module_assert_mutex_or_preempt()). We hold
-	 * neither, so take it explicitly. Cheap, and correct in every context
-	 * a hook can run in. */
-	preempt_disable();
-	mod = __module_address(ip);
-	if (!mod) {
+	open = strrchr(buf, '[');
+	if (!open) {
 		a->owner = TW_OWNER_VMLINUX;
-	} else if (mod == THIS_MODULE) {
+		return;
+	}
+	buf[len - 1] = '\0';
+
+	if (strcmp(open + 1, THIS_MODULE->name) == 0) {
 		a->owner = TW_OWNER_SELF;
 	} else {
 		a->owner = TW_OWNER_MODULE;
-		strscpy(a->module, mod->name, sizeof(a->module));
+		strscpy(a->module, open + 1, sizeof(a->module));
 	}
-	preempt_enable();
 }
 
 /* Q2 — which task, with the corrections §5 names. */
@@ -1423,8 +1461,11 @@ make
 
 Expected: `tripwire_lkm.ko` built. Likely failures and what they mean:
 
-- `__module_address` implicit declaration → add `#include <linux/module.h>` (already
-  there; check the header order).
+- `sprint_symbol` implicit declaration → add `#include <linux/kallsyms.h>`.
+- `Unknown symbol <name> (err -2)` at **insmod**, before any of this file runs →
+  a symbol this module *references* is unexported on this kernel. Check it
+  against `Module.symvers`; see REQUIREMENTS.md § Portability, and prefer an
+  exported symbol over a kprobe-resolved one whenever a choice exists.
 - `current->start_boottime` missing → kernel older than 5.5; the host is below the
   kernel floor in Global Constraints.
 - `audit_get_loginuid` undefined → `CONFIG_AUDIT` is off. Record it and fall back to
@@ -1439,7 +1480,7 @@ Expected: `tripwire_lkm.ko` built. Likely failures and what they mean:
 git add tw_attrib.h tw_attrib.c
 git commit -m "feat(attrib): four-question attribution (§5)
 
-__module_address answers whose code ran, which the baseline never asked.
+sprint_symbol answers whose code ran, which the baseline never asked.
 PF_KTHREAD, PF_USER_WORKER and PF_IO_WORKER corrections stop a workqueue
 export being attributed to kworker. auid/ses survive su and sudo; unset is
 recorded as unknown, not as zero."
@@ -2128,7 +2169,7 @@ All three of these must hold, and each is a design claim rather than a detail:
 - `owner=module:tw_fixture` — §5 question 1, which the baseline could not answer.
 - `sig=0x03` — content and boundary both fired.
 
-If `owner=vmlinux` instead: `__module_address()` did not resolve the fixture during
+If `owner=vmlinux` instead: `sprint_symbol()` did not resolve the fixture during
 its own `init_module`. That is Review Focus item 4. Confirm by re-running with
 `delay_s=5`, where the address is certainly resolvable, and record the init-time
 result as a **limitation with a reason** — not as a clean miss, and not as vmlinux.
@@ -2387,7 +2428,7 @@ A new section, in the same shape as the eight existing ones: what shipped, what 
 host said, what surprised us. The surprises worth recording, because each is a design
 input rather than a bug:
 
-- Whether `__module_address()` resolves a module during its own `init_module` (Review
+- Whether `sprint_symbol()` resolves a module during its own `init_module` (Review
   Focus item 4) — either answer changes §5's complication 3.
 - The measured cost of the `__kernel_write` hook, since §7 flags hot-path cost as
   unmeasured and it is on the path of every kernel log line.
@@ -2452,7 +2493,7 @@ guard, §7's rewrites and the `kernel_sendmsg` hook, §8 entirely, §9 entirely,
 
 **2. Placeholder scan.** No `TBD`, no "add error handling", no "similar to Task N".
 Every code step carries the code. The one deliberately open item is Review Focus item
-4 (does `__module_address` resolve a module during its own init) — that is an
+4 (does `sprint_symbol` resolve a module during its own init) — that is an
 experiment whose answer Task 6 Step 4 records, not a placeholder in the plan.
 
 **3. Type consistency.** Checked across tasks: `struct tw_attrib`, `struct tw_signals`,
