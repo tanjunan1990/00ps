@@ -14,7 +14,7 @@ obj-m += tripwire_lkm.o
 # Multi-file module: the module is named tripwire_lkm, so no source file may
 # be called tripwire_lkm.c (kbuild forbids a module sharing a name with one
 # of its sources). Hence tw_main.c, not tripwire_lkm.c.
-tripwire_lkm-y := tw_main.o tw_canary.o
+tripwire_lkm-y := tw_main.o tw_canary.o tw_attrib.o
 
 KVER  := $(shell uname -r)
 KDIR  := /lib/modules/$(KVER)/build

@@ -1234,6 +1234,7 @@ void tw_attrib_format(char *out, size_t outlen, const struct tw_attrib *a);
 #include <linux/nsproxy.h>
 #include <linux/pid_namespace.h>
 #include <linux/mnt_namespace.h>
+#include <linux/ns_common.h>
 #include <linux/ipc_namespace.h>
 #include <net/net_namespace.h>
 #include <linux/kallsyms.h>
@@ -1367,8 +1368,37 @@ static void tw_attrib_audit(struct tw_attrib *a)
 	a->ses = audit_get_sessionid(current);
 }
 
+/* The mount namespace's inode number, read through the public ns_common.
+ *
+ * `struct mnt_namespace` is deliberately not visible to modules: its
+ * definition is in fs/mount.h, which nothing outside the tree may include, and
+ * linux/mnt_namespace.h carries only a forward declaration. But its FIRST
+ * member is `struct ns_common ns` -- verified in 5.15, 6.12 and 7.0 -- and
+ * ns_common.h is public, so the inode number is reachable through the public
+ * struct by casting to it. Reading a later member would be undefined; reading
+ * the first is exact.
+ *
+ * 7.0's to_ns_common() macro encodes the same layout assumption, but it
+ * expands to _Generic(... &(__ns)->ns ...), which needs the complete type and
+ * so is no more usable from a module than the field access it replaces.
+ */
+static u32 tw_mntns_inum(const struct mnt_namespace *mnt_ns)
+{
+	return ((const struct ns_common *)mnt_ns)->inum;
+}
+
 /* Q4 — which namespace. task_tgid_nr() gives a *global* pid, which is the
- * wrong identifier for an examiner inside a namespace. */
+ * wrong identifier for an examiner inside a namespace, so record the
+ * namespace inode numbers too: these are what the /proc/<pid>/ns entries report.
+ *
+ * pid, net and ipc need no special handling -- struct pid_namespace, struct
+ * net and struct ipc_namespace are each defined in a public header, so
+ * `.ns.inum` is a plain field read. Only the mount namespace is hidden; see
+ * above.
+ *
+ * These four fields are diagnostic. No rule in tw_policy.h reads them, so a
+ * layout change upstream degrades a recorded identifier, never a verdict.
+ */
 static void tw_attrib_namespaces(struct tw_attrib *a)
 {
 	struct pid_namespace *pidns = task_active_pid_ns(current);
@@ -1378,7 +1408,7 @@ static void tw_attrib_namespaces(struct tw_attrib *a)
 	if (!current->nsproxy)
 		return;
 	if (current->nsproxy->mnt_ns)
-		a->mntns_inum = current->nsproxy->mnt_ns->ns.inum;
+		a->mntns_inum = tw_mntns_inum(current->nsproxy->mnt_ns);
 	if (current->nsproxy->net_ns)
 		a->netns_inum = current->nsproxy->net_ns->ns.inum;
 	if (current->nsproxy->ipc_ns)
@@ -1390,10 +1420,9 @@ void tw_attrib_fill(struct tw_attrib *a, unsigned long ip)
 	memset(a, 0, sizeof(*a));
 
 	tw_attrib_owner(a, ip);
-	if (a->owner == TW_OWNER_MODULE)
-		; /* module[] set by the owner lookup */
-	else
-		a->module[0] = '\0';
+	/* No else-branch for a->module: the owner lookup writes it only when
+	 * the owner IS a module, and the memset above has already emptied it
+	 * otherwise. The invariant is documented on the field. */
 
 	tw_attrib_task(a);
 	tw_attrib_audit(a);

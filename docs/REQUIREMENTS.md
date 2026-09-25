@@ -220,6 +220,26 @@ comparable project does.
   that functionality is missing — the audit must report "not a symbol" separately
   from "not exported", or a clean result will be misread as a gap.
 
+- **A type can be hidden as well as a symbol, and this one is invisible to both
+  the audit and the linker.** `struct mnt_namespace` is not declared in any
+  public header — its definition is in `fs/mount.h`, which nothing outside the
+  tree may include, and `linux/mnt_namespace.h` carries only a forward
+  declaration. So `current->nsproxy->mnt_ns->ns.inum` cannot compile from a
+  module even though `struct ns_common` is public and the `.ns` member exists.
+  This is a third kind of unavailable, after "not exported" and "not a symbol":
+  no `Module.symvers` entry, no `kallsyms` entry, no load-time error — only a
+  compile error in the one file that touches it. **Process consequence: the
+  compile step must genuinely compile each new file.** kbuild builds only the
+  objects named in `<module>-y`, so a source file missing from that list is not
+  compiled at all, and a "does it compile" step passes without having looked at
+  the file. That is a false green, which is worse than a failure; two tasks in a
+  row hit it. The pattern used for the mount namespace: read the value through a
+  *public* struct at a layout position the kernel guarantees — the first member,
+  verified in 5.15, 6.12 and 7.0 — and keep the field diagnostic, so a future
+  layout change degrades a recorded identifier and never a verdict. The other
+  three namespaces need no such treatment: `struct pid_namespace`, `struct net`
+  and `struct ipc_namespace` are each defined in a public header.
+
 **Two blockers are recorded as unsupported scope, not as problems to solve.**
 Enrolling a Secure Boot signing key requires an interactive reboot per host and
 does not scale; and immutable or ostree hosts (Silverblue, Kinoite, CoreOS)
