@@ -53,6 +53,7 @@
 #include <linux/kprobes.h>
 #include <linux/random.h>
 
+#include "tw_policy.h"
 #include "tw_canary.h"
 
 #define TW_PATH_SZ      256
@@ -259,26 +260,10 @@ static void tw_score(u8 ns_bit)
 /* Path classification                                                 */
 /* ------------------------------------------------------------------ */
 
-static bool tw_is_meta(const char *s)
-{
-	return !strcmp(s, "maps")    || !strcmp(s, "smaps")   ||
-	       !strcmp(s, "environ") || !strcmp(s, "cmdline") ||
-	       !strcmp(s, "status")  || !strcmp(s, "stat")    ||
-	       !strcmp(s, "statm")   || !strcmp(s, "fd")      ||
-	       !strncmp(s, "fd/", 3);
-}
-
-static u8 tw_net_table_bit(const char *t)
-{
-	if (!strcmp(t, "tcp"))  return 0x01;
-	if (!strcmp(t, "tcp6")) return 0x02;
-	if (!strcmp(t, "udp"))  return 0x04;
-	if (!strcmp(t, "udp6")) return 0x08;
-	if (!strcmp(t, "unix")) return 0x10;
-	if (!strcmp(t, "raw"))  return 0x20;
-	if (!strcmp(t, "raw6")) return 0x40;
-	return 0;
-}
+/* tw_is_meta() and tw_net_table_bit() used to live here.  They now come
+ * from tw_policy.h, so that the classification rules exist in exactly one
+ * place (design §4 rule 3).  The bodies were moved verbatim -- this is a
+ * move, not a change, and the policy layer's unit tests cover them. */
 
 /* Common handling for physical/process-memory channels.  Returns true if
  * the open should be DENIED outright (block mode); in poison mode it marks
