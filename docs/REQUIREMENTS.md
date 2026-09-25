@@ -112,8 +112,86 @@ status statements above.
 - **No arm64 port.** x86_64 syscall conventions and symbol names remain the
   implementation target. Portable anchors are preferred where they cost nothing,
   so the later VM move is cheap.
-- The current development host is arm64 macOS and cannot build or load a kernel
-  module. No Linux measurement is possible until a suitable host is available.
+- The current development host is arm64 macOS. It cannot *load* a kernel module,
+  but it can now *compile* one: Docker runs amd64 containers, which build the
+  module against real x86_64 Ubuntu kernel headers in about forty seconds. This
+  is a compile/modpost check only — it catches undefined symbols, `kbuild`
+  naming rules, type errors and API mismatches before they reach a host. It
+  exercises nothing at runtime and its output is never loadable, because
+  vermagic binds it to the headers it was built against. Updated 2026-09-25.
+- A Linux host is now in use: an EC2 instance running Ubuntu 26.04, kernel
+  `7.0.0-1012-aws`. Note this is **Linux 7.0**, released mid-April 2026, and
+  eight major versions newer than the 5.15 headers the Docker compile check
+  uses. The two are not interchangeable and the host is the authority.
+
+### Portability and distribution
+
+Requested 2026-09-25: *"the tool should be able to run on different machines the
+same way."* Recorded here because it is a scope decision with a real boundary,
+and because two other sections are wrong without it.
+
+**What is distributed is the source: the C files, the `Makefile`, and any
+supporting files. Users build it themselves on their own machine.** No compiled
+`.ko` is shipped as the artefact. This is the DKMS model, and it is what every
+comparable project does.
+
+- **The requirement.** The source builds on any x86_64 Linux machine and gives
+  the same behaviour, within a **named and tested kernel matrix**. The user
+  never selects a version of the tool for their kernel. Where a machine falls
+  outside the matrix, or a hook cannot be installed on it, the tool says so —
+  it never silently does less.
+- **A `.ko` cannot be the artefact, and this is not a design choice.** Linux
+  enforces it: `check_modinfo()` in `kernel/module/main.c` compares the module's
+  `vermagic` string against the running kernel's and returns `-ENOEXEC` on
+  mismatch. `vermagic` embeds the **full `uname -r`, including the distribution's
+  own localversion**. Worked example on the actual target: Ubuntu's AWS kernel
+  string is `7.0.0-1012-aws`, and the archive already ships `1013`. A module
+  built for `1012` therefore fails on `1013` — **the same Ubuntu release, the same
+  upstream kernel, one ABI bump apart.** Any claim that a prebuilt module is
+  portable is false on its face.
+- **Behavioral parity is scoped to the matrix, and the matrix is named.** An
+  honest breadth claim is a list, never the phrase "any kernel version". For
+  reference, OpenZFS — the most portable out-of-tree module there is — supports
+  Linux 4.18 through 7.0 via roughly five hundred automatic compile tests, and
+  still lags each new major release by weeks to months. NVIDIA and VirtualBox
+  do the same and still break on new Ubuntu kernels. This project's claim must
+  be smaller than theirs and stated the same way.
+- **A gap must be loud.** Every hook is classified in source as *required* or
+  *optional*. A required hook that fails to install aborts the load with the
+  symbol name and errno in the message. An optional hook that fails logs a
+  warning, records the failure in module state, and is surfaced. Matching is on
+  `-ENOENT` specifically, not on `return != 0`, because the kernel treats
+  `-ENOENT` as "the symbol may appear later" and defers, while any other error
+  is final. LKRG is the published precedent for the required/optional split.
+- **The reporting mechanism is a capability manifest**, printed at load, naming
+  each hook and whether it armed. Two machines' manifests can be diffed. This
+  makes "same behaviour on every machine" checkable rather than aspirational,
+  and it is what keeps a blind sensor from reading as a clean host. This is the
+  same principle as `TW_CONTENT_UNREADABLE` never being reported as
+  `TW_CONTENT_ABSENT`, extended from a failed scan to a failed install.
+- **Hook symbols must be audited on the target before the design is frozen.**
+  `__module_address` is the attribution primitive P1's design calls directly,
+  and LKRG failed to load on a real distribution with
+  `Unknown symbol __module_address (err -2)`. A proposal also exists to narrow
+  `__kernel_write`'s export to the `autofs` module alone, using the
+  `EXPORT_SYMBOL_GPL_FOR_MODULES()` mechanism that landed in kernel 6.16; a
+  symbol so narrowed is unlinkable to any other module. An unexported symbol is
+  still reachable **by kprobe**, because kprobes resolve through kallsyms rather
+  than the export table — so each symbol needs a recorded answer: exported,
+  namespaced, or kprobe-only. P1's own fallback to `TW_OWNER_UNKNOWN` does not
+  cover this case, because the failure happens before the module loads.
+
+**Two blockers are recorded as unsupported scope, not as problems to solve.**
+Enrolling a Secure Boot signing key requires an interactive reboot per host and
+does not scale; and immutable or ostree hosts (Silverblue, Kinoite, CoreOS)
+provide no DKMS path at all. The EC2 validation host sidesteps both, and that is
+stated as a scope assumption rather than left implicit.
+
+**The underlying limit is the kernel's, not this project's.**
+`Documentation/process/stable-api-nonsense.rst` is the kernel's own statement
+that no stable in-kernel API exists. Source-level portability plus a rebuild step
+is the strongest thing available; "every kernel ever, with no upkeep" is not
+achievable by anyone and must not appear as a requirement.
 
 ### Implementation approach
 
