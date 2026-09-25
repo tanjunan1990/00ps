@@ -49,8 +49,10 @@ Neither is detected, and neither is deceived. This specification changes both.
 
 ## 2. Baseline: what exists, and what changes
 
-The prototype is [`tripwire_lkm.c`](../../../tripwire_lkm.c) v0.4. It is a
-kernel module — the obsolete userspace `volatile-tripwire` is **not** built on.
+The prototype is [`tw_main.c`](../../../tw_main.c) — the same file as
+`tripwire_lkm.c` v0.4, renamed by P1 because kbuild will not let a module share
+a name with one of its sources. It is a kernel module — the obsolete userspace
+`volatile-tripwire` is **not** built on.
 
 **Keep:**
 
@@ -177,7 +179,7 @@ value, which only the kprobe interface exposes.
 |---|---|---|
 | `open` / `openat`, `read`, `pread64`, `close` | syscall tracepoints | None needed — tracepoints exist |
 | `__sys_bpf` (`BPF_PROG_LOAD`) | syscall tracepoint | None needed |
-| `do_init_module` | kprobe | The `module_load` tracepoint is not exported on all kernels (`tripwire_lkm.c:679`) |
+| `do_init_module` | kprobe | The `module_load` tracepoint is not exported on all kernels (see the comment on the `do_init_module` kprobe in `tw_main.c`) |
 | `load_module` | kprobe | Needs argument control to halt the load before it happens |
 | `__kernel_write` | kprobe | No tracepoint exists; needs argument control to rewrite the buffer |
 | `kernel_sendmsg_locked` | kprobe | No tracepoint exists; needs argument control |

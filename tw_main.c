@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * tripwire_lkm.c -- kernel-space anti-acquisition tripwire (POC, v0.4)
+ * tw_main.c -- kernel-space anti-acquisition tripwire (POC)
  *
- * Fully kernel-resident successor to the volatile-tripwire user-space tool:
- * the correlation engine's core logic (three namespaces, sliding window,
- * "2 of 3 namespaces = acquisition") now runs INSIDE the kernel.  There is
- * no user-space process to spot in `ps`.
+ * Fully kernel-resident successor to the volatile-tripwire user-space tool.
+ * There is no user-space process to spot in `ps`.
+ *
+ * This file is the OBSERVATION layer (design §4 rule 3): it watches, fills a
+ * struct tw_signals, and records.  Every decision lives in tw_policy.h, which
+ * compiles in user space too and is unit-tested on a development host.
  *
  * What it does:
  *
- *   DETECT  - per-actor scoreboard across three namespaces:
+ *   OBSERVE - per-actor context across three namespaces:
  *               MEM : opens of /dev/mem, /dev/crash, /proc/kcore,
  *                     /proc/<pid>/mem
  *               PROC: sweeps of /proc/<pid>/{maps,environ,cmdline,...}
  *               NET : reads of several distinct /proc/net/<table>s
- *             >= 2 namespaces inside a 10 s window => acquisition alert.
+ *             This is CONTEXT and nothing more.  It used to fire an
+ *             ">= 2 namespaces => acquisition" alert; that rule is
+ *             same-dimension threshold tuning and §6 rules it out, so it
+ *             is now a recorded measure that can never confirm.
+ *
+ *   ATTRIBUTE - every record carries the four §5 answers: whose code ran,
+ *             which task, which login session, which namespaces.  A question
+ *             the kernel cannot answer is recorded as unknown, never guessed.
+ *
+ *   CONFIRM - the §6 signal 1 canary, planted in kernel memory at load.  If
+ *             bytes leaving through an export primitive carry it, those bytes
+ *             are host memory.  Content is the only signal that confirms.
  *
  *   RESIST  - two selectable responses to opens of physical/process-memory
  *             channels (poison=1 default / poison=0):
@@ -55,6 +68,7 @@
 
 #include "tw_policy.h"
 #include "tw_canary.h"
+#include "tw_attrib.h"
 
 #define TW_PATH_SZ      256
 
@@ -63,18 +77,13 @@
  * physical-memory image -- see tw_canary.h for why that matters. */
 static struct tw_canary tw_can;
 
-/* ---- detection tuning (mirrors tripwire.conf defaults, simplified) ------ */
+/* ---- detection tuning --------------------------------------------------- */
 #define ACTOR_SLOTS     512
 #define WINDOW          (10 * HZ)    /* 10-second sliding window           */
-#define META_THRESHOLD  50           /* /proc/<pid>/meta opens => PROC hit */
-#define NET_THRESHOLD   3            /* distinct /proc/net tables => NET   */
 
-/* ---- namespace bits ----------------------------------------------------- */
-#define NS_MEM  0x1
-#define NS_PROC 0x2
-#define NS_NET  0x4
-
-static DEFINE_RATELIMIT_STATE(tw_rs, 5 * HZ, 10);
+/* The namespace bits and the two thresholds that read them now live in
+ * tw_policy.h, next to the rule that interprets them: TW_NS_*, TW_META_THRESHOLD
+ * and TW_NET_THRESHOLD.  A second copy here is how the two drift apart. */
 
 /* ---- per-actor scoreboard (the in-kernel "engine") ---------------------- */
 struct actor {
@@ -83,7 +92,7 @@ struct actor {
 	unsigned int   meta;     /* /proc/<pid>/meta opens this window     */
 	u8             netmask;  /* distinct /proc/net tables this window  */
 	u8             ns;       /* namespace bits hit this window         */
-	u8             alerted;  /* fired already this window              */
+	u8             alerted;  /* §6: context never alerts, so always 0  */
 };
 
 static struct actor actors[ACTOR_SLOTS];
@@ -215,45 +224,96 @@ static void poison_del_fd(pid_t tgid, int fd)
 }
 
 /* ------------------------------------------------------------------ */
-/* Helpers                                                             */
+/* §6 signal 3 — context. The inherited 2-of-3 measures, demoted.      */
+/*                                                                     */
+/* These were tw_alert() and tw_score(), and tw_score() raised the     */
+/* acquisition alert on the ">= 2 namespaces" rule.  They cannot alert  */
+/* any more: they accumulate, and the classifier in tw_policy.h         */
+/* decides.  Two weak signals are not one strong one, and tuning a      */
+/* threshold across namespaces is the same-dimension mistake §6 rules   */
+/* out.                                                                 */
 /* ------------------------------------------------------------------ */
 
-static void tw_alert(const char *what, const char *detail)
+/* Roll an actor's window if it has expired.  Caller holds actors_lock. */
+static void tw_actor_roll(struct actor *a, pid_t tgid, unsigned long now)
 {
-	if (__ratelimit(&tw_rs))
-		pr_warn("tripwire: %s: %s (pid %d %s)\n",
-			what, detail, task_tgid_nr(current), current->comm);
-}
-
-/* Update the caller's scoreboard with one namespace signal, and fire the
- * multi-namespace trigger when the engine's rule is met. */
-static void tw_score(u8 ns_bit)
-{
-	pid_t me = task_tgid_nr(current);
-	unsigned long now = jiffies, flags;
-	struct actor *a = &actors[(u32)me % ACTOR_SLOTS];
-	bool fire = false;
-
-	spin_lock_irqsave(&actors_lock, flags);
-	if (a->pid != me || time_after(now, a->start + WINDOW)) {
-		a->pid = me;
-		a->start = now;
-		a->meta = 0;
+	if (a->pid != tgid || time_after(now, a->start + WINDOW)) {
+		a->pid     = tgid;
+		a->start   = now;
+		a->meta    = 0;
 		a->netmask = 0;
-		a->ns = 0;
+		a->ns      = 0;
 		a->alerted = 0;
 	}
-	a->ns |= ns_bit;
-	if (hweight8(a->ns) >= 2 && !a->alerted) {
-		a->alerted = 1;
-		fire = true;
-	}
-	spin_unlock_irqrestore(&actors_lock, flags);
+}
 
-	if (fire)
-		pr_warn("tripwire: ACQUISITION-LIKE ACTIVITY: pid %d (%s) hit "
-			">= 2 namespaces in %ds\n",
-			me, current->comm, (int)(WINDOW / HZ));
+/* Per-actor counters the observation layer needs but does not interpret.
+ * Bumping and reading them is bookkeeping; tw_context_bits() in tw_policy.h
+ * is what gives them meaning.
+ *
+ * Each counter is written by exactly one function and touched by no other.
+ * That matters: a version that accepted both counters as arguments zeroed
+ * the sibling one on every call, so a collector alternating between a
+ * /proc/<pid> meta sweep and a /proc/net sweep accumulated neither and the
+ * context signal silently never fired. */
+static unsigned int tw_meta_inc(pid_t tgid)
+{
+	unsigned long now = jiffies, flags;
+	struct actor *a = &actors[(u32)tgid % ACTOR_SLOTS];
+	unsigned int v;
+
+	spin_lock_irqsave(&actors_lock, flags);
+	tw_actor_roll(a, tgid, now);
+	v = ++a->meta;
+	spin_unlock_irqrestore(&actors_lock, flags);
+	return v;
+}
+
+static u8 tw_netmask_inc(pid_t tgid, const char *path)
+{
+	unsigned long now = jiffies, flags;
+	struct actor *a = &actors[(u32)tgid % ACTOR_SLOTS];
+	u8 bit = 0, v;
+
+	/* Only the global /proc/net/<table> form carries a table bit.  The
+	 * per-process /proc/<pid>/net/<table> form does not, which is the
+	 * baseline's behaviour kept: it is a rare path and crediting it was
+	 * never done. */
+	if (!strncmp(path, "/proc/net/", 10))
+		bit = tw_net_table_bit(path + 10);
+
+	spin_lock_irqsave(&actors_lock, flags);
+	tw_actor_roll(a, tgid, now);
+	a->netmask |= bit;
+	v = a->netmask;
+	spin_unlock_irqrestore(&actors_lock, flags);
+	return v;
+}
+
+/* Recompute the context bits from the counters.  Takes no counters: they are
+ * owned by the two functions above, and a function that both accepts and
+ * writes one is how a call silently erases another's. */
+static void tw_context_add(pid_t tgid, u8 ns_bit)
+{
+	unsigned long flags;
+	struct actor *a = &actors[(u32)tgid % ACTOR_SLOTS];
+
+	spin_lock_irqsave(&actors_lock, flags);
+	a->ns = tw_context_bits(a->meta, a->netmask) |
+		(ns_bit & ~(TW_NS_PROC | TW_NS_NET));
+	a->alerted = 0;   /* §6: context never alerts, so nothing to suppress */
+	spin_unlock_irqrestore(&actors_lock, flags);
+}
+
+static void tw_context_read(pid_t tgid, u8 *bits, u32 *hits)
+{
+	unsigned long flags;
+	struct actor *a = &actors[(u32)tgid % ACTOR_SLOTS];
+
+	spin_lock_irqsave(&actors_lock, flags);
+	*bits = a->ns;
+	*hits = a->meta;
+	spin_unlock_irqrestore(&actors_lock, flags);
 }
 
 /* ------------------------------------------------------------------ */
@@ -265,115 +325,88 @@ static void tw_score(u8 ns_bit)
  * place (design §4 rule 3).  The bodies were moved verbatim -- this is a
  * move, not a change, and the policy layer's unit tests cover them. */
 
-/* Common handling for physical/process-memory channels.  Returns true if
- * the open should be DENIED outright (block mode); in poison mode it marks
- * the tgid pending and lets the open through so reads can be junked. */
-static bool tw_handle_memory_channel(const char *path)
-{
-	tw_score(NS_MEM);
-	if (poison) {
-		tw_alert("memory channel opened; reads will be POISONED", path);
-		poison_mark_pending(task_tgid_nr(current));
-		return false;
-	}
-	tw_alert("memory channel BLOCKED", path);
-	return true;
-}
+/* ------------------------------------------------------------------ */
+/* §4 rule 3 — observe, do not decide.                                 */
+/* ------------------------------------------------------------------ */
 
-/* Return true if this open should be DENIED (memory channel, block mode). */
-static bool tw_classify(const char *path, u64 open_flags)
+/*
+ * The baseline's tw_classify() fused observation, policy and response.
+ * This reports what it saw into `s` and returns only the one thing a
+ * caller cannot derive from the signals: whether this open must be
+ * stopped before it happens (§4 rule 4's first documented exception).
+ * The decision that produced it lives in tw_policy_deny_open().
+ */
+static bool tw_observe_open(const char *path, u64 open_flags,
+			    struct tw_signals *s)
 {
-	const char *p;
-	long tpid = 0;
-	int nd = 0;
+	enum tw_open_class cls;
+	pid_t me = task_tgid_nr(current);
+	u8 bits = 0;
+	u32 hits = 0;
+
+	memset(s, 0, sizeof(*s));
 
 	if ((open_flags & O_ACCMODE) == O_WRONLY)
 		return false;			/* writes are not acquisition */
 
-	/* --- physical-memory channels ------------------------------------ */
-	if (!strcmp(path, "/dev/mem")   ||
-	    !strcmp(path, "/dev/crash") ||
-	    !strcmp(path, "/proc/kcore"))
-		return tw_handle_memory_channel(path);
+	cls = tw_path_class(path, (s32)me);
 
-	/* --- /proc/net/<table> ------------------------------------------ */
-	if (!strncmp(path, "/proc/net/", 10)) {
-		u8 bit = tw_net_table_bit(path + 10);
-		if (bit) {
-			pid_t me = task_tgid_nr(current);
-			unsigned long now = jiffies, flags;
-			struct actor *a = &actors[(u32)me % ACTOR_SLOTS];
-			u8 ns = 0;
-
-			spin_lock_irqsave(&actors_lock, flags);
-			if (a->pid == me && !time_after(now, a->start + WINDOW)) {
-				a->netmask |= bit;
-				if (hweight8(a->netmask) >= NET_THRESHOLD)
-					ns = NS_NET;
-			}
-			spin_unlock_irqrestore(&actors_lock, flags);
-			if (ns)
-				tw_score(ns);
-		}
+	switch (cls) {
+	case TW_OPEN_MEM_DEV:
+		tw_context_add(me, TW_NS_MEM);
+		break;
+	case TW_OPEN_PROC_META:
+		tw_meta_inc(me);
+		tw_context_add(me, 0);
+		break;
+	case TW_OPEN_PROC_NET:
+		tw_netmask_inc(me, path);
+		tw_context_add(me, 0);
+		break;
+	case TW_OPEN_OTHER:
+	default:
 		return false;
 	}
 
-	if (strncmp(path, "/proc/", 6))
-		return false;
+	tw_context_read(me, &bits, &hits);
+	s->context_ns_bits |= bits;
+	s->context_hits = hits;
 
-	p = path + 6;
-	if (!strncmp(p, "self/", 5) || !strncmp(p, "thread-self/", 12))
-		return false;				/* self-reads are noise */
+	/* The one response P1 keeps, unchanged from v0.4.  Whether it survives
+	 * is Open item 6; it is not P1's to decide. */
+	if (cls == TW_OPEN_MEM_DEV && tw_policy_deny_open(cls, poison, false))
+		return true;
 
-	while (*p >= '0' && *p <= '9' && nd < 7) {
-		tpid = tpid * 10 + (*p - '0');
-		p++;
-		nd++;
-	}
-	if (!nd || *p != '/')
-		return false;
-	p++;
+	if (cls == TW_OPEN_MEM_DEV && poison)
+		poison_mark_pending(me);   /* existing behaviour, untouched */
 
-	if (tpid == task_tgid_nr(current))
-		return false;				/* reading itself */
-
-	/* --- another process's memory -------------------------------------- */
-	if (!strcmp(p, "mem"))
-		return tw_handle_memory_channel(path);
-
-	/* --- /proc/<pid>/net/<table> -------------------------------------- */
-	if (!strncmp(p, "net/", 4)) {
-		u8 bit = tw_net_table_bit(p + 4);
-		if (bit)
-			tw_score(0);	/* rare path; keep simple: no table credit */
-		return false;
-	}
-
-	/* --- /proc/<pid>/<meta> sweep accounting -------------------------- */
-	if (tw_is_meta(p)) {
-		pid_t me = task_tgid_nr(current);
-		unsigned long now = jiffies, flags;
-		struct actor *a = &actors[(u32)me % ACTOR_SLOTS];
-		u8 ns = 0;
-
-		spin_lock_irqsave(&actors_lock, flags);
-		if (a->pid != me || time_after(now, a->start + WINDOW)) {
-			a->pid = me;
-			a->start = now;
-			a->meta = 0;
-			a->netmask = 0;
-			a->ns = 0;
-			a->alerted = 0;
-		}
-		a->meta++;
-		if (a->meta >= META_THRESHOLD)
-			ns = NS_PROC;
-		spin_unlock_irqrestore(&actors_lock, flags);
-
-		if (ns)
-			tw_score(ns);
-	}
+	s->boundary = false;   /* an open is not an export primitive */
 	return false;
+}
+
+/* §10's record shape, written to dmesg for P1.  P5 replaces this sink with
+ * the in-memory ring buffer and the authenticated status channel; the fields
+ * do not change when it does.
+ *
+ * Rate-limited, because a /proc sweep can produce thousands of these in a
+ * second.  The kernel's ratelimit machinery prints its own "N callbacks
+ * suppressed" line when it resumes, so the dropped events are visible in the
+ * log rather than silent — which is what §13 asks of event loss. */
+static void tw_record(const char *where, const struct tw_attrib *a,
+		      const struct tw_signals *s, const struct tw_decision *d)
+{
+	char attrib[256];
+	static const char * const kind[] = { "attempt", "success", "inferred" };
+	static const char * const content[] = { "absent", "present", "unreadable" };
+
+	tw_attrib_format(attrib, sizeof(attrib), a);
+
+	pr_warn_ratelimited("tripwire: %s [%s] confirmed=%d kind=%s sig=0x%02x "
+			    "content=%s boundary=%d ctx=%u(0x%x) %s\n",
+			    where, d->kind < 3 ? kind[d->kind] : "?", d->confirmed,
+			    d->kind < 3 ? kind[d->kind] : "?", d->fired,
+			    content[s->content <= TW_CONTENT_UNREADABLE ? s->content : 0],
+			    s->boundary, s->context_hits, s->context_ns_bits, attrib);
 }
 
 /* ------------------------------------------------------------------ */
@@ -441,13 +474,30 @@ static int tw_pre_open(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 	path[sizeof(path) - 1] = '\0';
 
-	if (tw_classify(path, flags)) {
-		/* Divert execution: instead of running the real open, jump
-		 * straight to deny_open_ret.  Its return value (-EACCES)
-		 * becomes the syscall's result.  Returning 1 tells kprobes
-		 * not to single-step the original instruction. */
-		regs->ip = (unsigned long)deny_open_ret;
-		return 1;
+	{
+		struct tw_signals  s;
+		struct tw_attrib   a;
+		struct tw_decision d;
+		bool deny;
+
+		tw_attrib_fill(&a, regs->ip);            /* §5 */
+		deny = tw_observe_open(path, flags, &s); /* observe only — §4 rule 3 */
+		d = tw_policy_decide(&a, &s);            /* the only place policy lives */
+
+		/* Record every open this layer classified.  Ordinary opens — the
+		 * overwhelming majority — returned above without reaching here,
+		 * so the record is evidence rather than a log of all activity. */
+		if (s.context_ns_bits || d.fired)
+			tw_record("open", &a, &s, &d);
+
+		if (deny) {
+			/* Divert execution: instead of running the real open, jump
+			 * straight to deny_open_ret.  Its return value (-EACCES)
+			 * becomes the syscall's result.  Returning 1 tells kprobes
+			 * not to single-step the original instruction. */
+			regs->ip = (unsigned long)deny_open_ret;
+			return 1;
+		}
 	}
 	return 0;
 }

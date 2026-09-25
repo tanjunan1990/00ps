@@ -67,7 +67,8 @@ are separate coverage questions and must not be claimed as supported without
 their own design and validation.
 
 **Current status: unmet.** The implementation in this workspace is
-[`tripwire_lkm.c`](../tripwire_lkm.c) v0.4, a kernel module. It scores
+[`tw_main.c`](../tw_main.c) — `tripwire_lkm.c` v0.4, renamed by P1 — plus the
+new policy, attribution and canary layers it is being rebuilt on. It scores
 userspace acquisition behaviour on three namespaces and poisons reads on the
 four physical/process memory paths. It does **not** detect kernel-internal
 memory copying or export: it has no probe on `kernel_write`, `kernel_sendmsg`,

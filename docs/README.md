@@ -10,7 +10,7 @@ trust.
 |---|---|---|
 | Name | `volatile-tripwire` | `tripwire_lkm` |
 | Form | Python + bcc/eBPF | Loadable kernel module |
-| Where | `../../code/volatile-tripwire/` (outside this workspace) | `../tripwire_lkm.c` |
+| Where | `../../code/volatile-tripwire/` (outside this workspace) | `../tw_main.c`, `../tw_policy.h`, `../tw_attrib.c`, `../tw_canary.c` |
 | Status | **Obsolete.** Superseded, kept as history. | **Current.** The thing being built on. |
 | Docs | `PROJECT-BRIEFING.md` and the four below it | `IMPLEMENTATION-BASELINE.md` |
 
