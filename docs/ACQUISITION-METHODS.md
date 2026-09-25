@@ -13,10 +13,30 @@ project does not have. This document is the second kind, and it is what that
 section now points at.
 
 Provenance: the project already committed to this rewrite. `LITERATURE-REVIEW.md`
-line 534 records the ACM survey on memory acquisition methods (doi
-`10.1145/3759487`) as "the strongest taxonomy citation found for enumerating
-routes in `REQUIREMENTS.md`, and replaces the current unsourced list". It was
-never done.
+recorded an ACM survey on memory acquisition methods as "the strongest taxonomy
+citation found for enumerating routes in `REQUIREMENTS.md`, and replaces the
+current unsourced list". The rewrite was never done.
+
+**Two corrections to that provenance, both made 2026-09-25.**
+
+**The DOI was wrong.** The survey the entry named was doi `10.1145/3759487`,
+which does not resolve: `doi.org` returns HTTP 404 and Crossref returns
+"Resource not found", while control DOIs resolve normally in the same test.
+It has been replaced throughout with the real taxonomy source — Latzo, Palutke
+& Freiling, *A universal taxonomy and survey of forensic memory acquisition
+techniques*, Digital Investigation 28 (2019) 56–69, doi
+`10.1016/j.diin.2019.01.001`. Verified by hand against Crossref: title, three
+authors, journal, volume and pages all match. See §9.
+
+**The phase model is ours, not the literature's.** Section 2's seven phases are
+**this project's own analytic construct**. A search of the acquisition
+literature found no formally named multi-phase acquisition framework. The
+nearest published thing is RFC 3227's *Order of Volatility*, and it is a
+different kind of object: a priority ordering for what to collect first, not a
+decomposition of how a method works. So §2 is a model we built to answer our
+own question and must be presented as such in the report — **not cited to
+anyone**. What *is* citable is the classifying scheme in §9, which comes from
+Latzo et al. and is used here as the literature uses it.
 
 ---
 
@@ -87,6 +107,12 @@ table lists.
 
 Acquisition is not an event, it is a sequence. Seven phases; the observability
 is different at each.
+
+**These phases are this project's own construct, not a cited framework** — see
+the provenance note at the top and §9.6. No published multi-phase acquisition
+framework was found; RFC 3227's *Order of Volatility* is the nearest named
+thing, and it is a collection priority order rather than a model of how a
+method works. Cite this section as ours.
 
 ### Phase 1 — Privilege escalation
 
@@ -445,6 +471,255 @@ novelty there.
 
 ---
 
+## 9. The published taxonomy, and where this project sits in it
+
+Sections 1–8 are the project's own analysis. This section is not: it is the one
+published classification scheme the literature offers for exactly our subject,
+and it corrects a mistake in how the project was thinking about its own
+coverage. Everything below marked **[quoted]** is the paper's own words;
+everything marked **[this document's reading]** is our gloss on it.
+
+**Source:** Latzo, Palutke & Freiling, *A universal taxonomy and survey of
+forensic memory acquisition techniques*, Digital Investigation 28 (2019)
+56–69, doi `10.1016/j.diin.2019.01.001`. Read for this project from two
+open-access author dissertations that reproduce the paper as a chapter
+(Palutke's thesis chapter 3; Latzo's dissertation chapter 4), because the
+publisher returned HTTP 403.
+
+### 9.1 The precondition, and the classification rule that follows
+
+The paper starts from a precondition rather than from a list of tools. If
+program *P* runs in address space *A* and acquisition program *Q* runs in
+address space *B*, acquisition is possible only when **A ≤ B** in an
+accessibility relation over address spaces. **[quoted]** "we focus on
+synchronous memory and assume that the targeted system's memory access
+capabilities can be classified by our generalized hierarchy".
+
+The rule that matters to us is the next one. **[quoted]** "We say that an
+acquisition software Q is resident on level x if Q's highest privileged code to
+access P's memory is executed at level x. This also considers code that Q can
+request via interfaces like systems calls and thus does not directly belong to
+its codebase."
+
+**[this document's reading]** A method is classified by **where the code that
+actually touches the memory runs** — not by where the tool's own binary lives.
+The paper's own worked example is GDB: a userspace program, classified at
+kernel level, because it reaches memory through `ptrace`, and the `ptrace`
+handler is kernel code.
+
+**This is the correction the project needed.** `REQUIREMENTS.md`'s original
+route table classified by *the syscall or function the attacker called* — that
+is, by where the attacker's code sits. Latzo classifies by *the level at which
+the memory is actually touched*. Those two questions give different answers for
+the same row: a `/proc/kcore` read and a `bpf_probe_read_kernel` call are both
+kernel-level in Latzo's sense even though the first begins with a userspace
+`open()`. The old table had roughly the right entries for the wrong reason,
+which is precisely why it read as a route list rather than a method space.
+
+### 9.2 The three dimensions
+
+**[quoted] Dimension 1: Access Hierarchy Level.** "Assuming that the necessary
+condition of forensic memory acquisition is met (i.e., A ≤ B), the first
+dimension of our taxonomy is Q's privilege level in the memory access
+hierarchy." The levels, in order, are **user level (UL)**, **kernel level
+(KL)**, **hypervisor level (HL)**, **synchronous management level (SML)** and
+**asynchronous device level (ADL)**. Architecture mapping: UL = ring 3 / EL0,
+KL = ring 0 / EL1, HL = ring −1 / EL2, SML = ring −2 / EL3, ADL = ring −3. The
+paper argues the ordering generalises beyond x86 and ARM, giving this reason:
+**[quoted]** "Since some of the acquisition methods, e.g., cold boot or memory
+encryption technologies like Intel's SGX, are tied to a physical layer, we use
+the level of the general access hierarchy as the first dimension."
+
+**[quoted] Dimension 2: Time of Deployment.** Methods installed before the
+incident are **pre-incident**; those installed after it are **post-incident**.
+The stated reason: installing acquisition software changes the target's state —
+loading a kernel extension, for instance — "which reduces the integrity of the
+final snapshot."
+
+**[quoted] Dimension 3: Termination Behavior.** If *P* is aborted by using *Q*
+at time *t*, then *Q* **terminates** *P*; most analysed methods do not, and are
+**non-terminating**. The paper's trade-off: "acquisition methods that terminate
+the target program often achieve a higher level of atomicity than
+non-terminating approaches."
+
+**[this document's reading]** Dimension 3 is not trivia — it is the paper
+stating the central engineering tension in the field, and it is the same
+tension as this project's §6. A method that stops the machine gets a clean,
+consistent image but loses everything volatile you did not already capture. A
+live method keeps the machine up and smears the image. Our sensor necessarily
+sits on the live side of that trade, because a sensor that stops the machine is
+not a sensor.
+
+### 9.3 The quality metrics the field reasons with — and one of them is us
+
+The survey scores every technique against three metrics it takes from Vömel &
+Freiling, which it says "apply to any type of volatile storage system".
+**[quoted]** "These metrics are the three criteria correctness, atomicity, and
+intergrity" — the misspelling is in the source. The paper's own definitions,
+**[quoted]**:
+
+- **Correctness** "determines the differences between the dump and the actual
+  memory content acquired at a certain time."
+- **Atomicity**: "the acquisition process must not be affected by the target
+  system's concurrent activity, i.e., it is equivalent to a snapshot taken
+  after 'halting' the system." The paper adds that "a correct memory image does
+  not inevitably imply atomicity."
+- **Integrity** "refers to the destructive influence of the acquisition
+  procedure on the memory snapshot itself. As most acquisition software
+  directly runs on the target host, certain memory needs to be overwritten by
+  its code and data, reducing the integrity of the created dump."
+
+**[this document's reading — and this is the finding to carry into the report.]**
+The paper names this project's intended attack class in its own definition of
+correctness. **[quoted]** "malware that tampers with the acquisition process
+could impair the correctness of a dump". A collector that reads memory the
+sensor has altered produces a dump that is *wrong*, and this is the metric that
+measures it. That is the vocabulary for the project's concealment stage (P4 in
+the stage plan): deception is a **correctness** attack, and the honest framing
+is that it degrades correctness selectively and deliberately.
+
+**Status, stated so the document is not read as more than it is.** The
+correctness attack is **planned, not built**. `tools/tw_fixture.c` today has
+three modes, and none of them deceives anyone: mode 0 copies and exports a
+canary (the positive case), mode 2 does the same from a workqueue, and mode 1
+exports unrelated bytes as a **negative control** — it exists to prove the
+sensor does *not* confirm non-memory, which is the opposite direction from
+deception. There is no fixture mode that exports plausible-looking bytes which
+are not what was read, because P4 has not been implemented. Do not describe the
+deception as demonstrated.
+
+**[this document's reading — the cost we impose on ourselves.]** Two of the
+three metrics cut against our own design, and the report should admit both:
+
+- **Integrity**: a kprobe sensor is code and data loaded onto the target host,
+  so it overwrites memory to do its job. The paper's integrity metric counts
+  this as damage. Our sensor is, by the field's own measure, an integrity
+  cost — small, but not zero, and it must be stated rather than glossed.
+- **Atomicity**: our observation points are live hooks on a running system, on
+  the same non-atomic side of the trade as the collectors we watch. We cannot
+  certify a collection as atomic, only that it happened.
+
+An honest treatment says: the sensor does not improve the dump. It tells you
+the dump was taken, and by whom, at the cost of a little integrity.
+
+### 9.4 The paper's own assignment of methods — Table 3.1
+
+This is the paper's assignment, not ours, and it is the citable artifact. Note
+that its rows are **Dimension 2 × Dimension 3** and its columns are
+**Dimension 1**, so every method carries all three dimension values at once:
+
+| Level (Dim. 1) | Method, then tools the paper names | Deployment (Dim. 2) | Termination (Dim. 3) |
+|---|---|---|---|
+| **UL** | Software emulators — Bochs | pre-incident | non-terminating |
+| **UL** | Built-in debugging interfaces — **[quoted]** "we have not found such software or libraries during our research" | — | — |
+| **KL** | Debuggers — GDB, WinDbg | pre-incident | non-terminating |
+| **KL** | Hibernation files | pre-incident | non-terminating |
+| **KL** | Kernel support — Pmem, LiME, FTK Imager, DumpIt, ProcDump | post-incident | non-terminating |
+| **KL** | Crash dumps — Kdump, minidump, core dump | post-incident | terminating |
+| **HL** | Hypervisor tools — libVMI, dumpvmcore, vmss2core | pre-incident | non-terminating |
+| **HL** | Forensic hypervisors — Hypersleuth, Vis | post-incident | non-terminating |
+| **SML** | SMM rootkits — SMMBackdoor, TrustDump | post-incident | non-terminating |
+| **ADL** | DMA-based — Tribble | pre-incident | non-terminating |
+| **ADL** | DMA-based — Inception, PCILeech | post-incident | non-terminating |
+| **ADL** | Cold boot | post-incident | terminating |
+
+The **pre-incident × terminating** cell is **empty** in the paper — no method it
+surveyed both existed beforehand and ended the target.
+
+**How this table was verified, since an earlier draft of this document carried
+it as unverified.** The text is the author's own reproduction of the paper as
+chapter 3 of Palutke's thesis. Three checks were run on 2026-09-25:
+
+1. A layout-preserving text extraction (`pdftotext -layout`).
+2. The page was **rendered to an image and read visually**, and the word
+   coordinates extracted with `pdftotext -bbox` were compared against the row
+   band positions. This is what resolves the one cell that the text extraction
+   alone left ambiguous — *Hibernation Files* sits in the KL column at the same
+   height as the pre-incident row, not the post-incident one.
+3. Each contested row was cross-checked against the paper's own prose. For
+   hibernation the prose is explicit on Dimension 3 and near-explicit on
+   Dimension 2: **[quoted]** "Although the system inherently halts after
+   receiving the request to suspend, this behavior is intended and does not
+   result from the hibernation mechanism. We thus consider it as a
+   non-terminating acquisition method", with the mechanism having "to be enabled
+   before suspending the system".
+
+**Residual caveat, and it is small.** The published *Digital Investigation* PDF
+was never read — the publisher returned HTTP 403, and the second open-access
+copy (Latzo's dissertation, open.fau.de) was served an anti-bot page. What was
+read is the author's own chapter reproducing the paper, in two independent
+encodings plus a visual read. Treat the table above as sound; if a value ever
+needs to be quoted in isolation in the report, still confirm it against the
+published version first.
+
+**[this document's reading — and this one matters to us.]** LiME is
+**post-incident and non-terminating**. That is the paper's classification of
+the principal adversary this project targets, and it is the classification our
+own phase model assumes: you load the module after the incident, the machine
+keeps running, and the export happens at §2's phase 6 while the system is live.
+The taxonomy independently agrees with the design.
+
+**[this document's reading]** Two absences in the paper's table are worth naming
+as gaps rather than omissions: nothing cloud-specific, and nothing eBPF. LEMON
+(the eBPF collector that matters most to §5 here) was published in 2026, after
+the survey.
+
+**[this document's reading — a distinction to keep straight.]** The paper's
+*prose* discusses two ADL tools that do **not** appear in its Table 3.1:
+**BMCLeech** (BMC/IPMI-based) and **DCILeech** (Intel DCI / low-level debugging
+interface). Both matter to §5 here, because BMC and DCI are the methods whose
+entire lifecycle sits outside the guest. Cite them to the paper's ADL section,
+**not** to Table 3.1, and do not present them as rows of the table above.
+
+### 9.5 The 2025 survey, and what it is not
+
+A 2025 ACM Computing Surveys article, doi `10.1145/3764580`, is easy to
+mistake for a successor taxonomy. It is not one. Verified against Crossref:
+
+- **Title:** *Memory Analysis for Malware Detection: A Comprehensive Survey
+  Using the OSCAR Methodology* — Dehfouli & Habibi Lashkari, ACM Computing
+  Surveys 58(4), article 86, pp. 1–58, 2025.
+- **OSCAR here is a survey method, not the Windows tool of the same name** —
+  Obtain, Strategize, Collect, Analyze, Report.
+- It **cites** Latzo et al. (their DOI is in its reference list), so it builds
+  on that taxonomy. Its declared contributions are breadth of tool coverage, a
+  four-way categorisation of analysis methods, a scoring system for memory-dump
+  datasets, and ML-versus-non-ML detection accuracy.
+- **Not verified:** whether its acquisition taxonomy reuses Latzo's level names
+  or invents its own. The full text was unreachable (publisher HTTP 403, no
+  open-access copy), so **do not claim either way**. What can safely be said:
+  *a 2025 CSUR survey cites Latzo et al. and claims the most diverse acquisition
+  taxonomy to date; its scope is memory analysis for malware detection, not
+  acquisition taxonomy as such.*
+
+### 9.6 What the taxonomy changes here
+
+1. **§1's method space should be read as ordered by Latzo's Dimension 1.** Our
+   methods are KL, HL, SML and ADL in the paper's terms, and this project lives
+   entirely at **KL** — which is why an in-guest kernel module is even a
+   coherent sensor design.
+2. **§5's guest boundary is the same statement as "zero in-guest phases".** A
+   method whose highest-privileged touching code runs at HL, SML or ADL is
+   outside a KL sensor by the taxonomy's own construction, not by a defect in
+   our hooks. That is a stronger and citable way to state the boundary than our
+   own wording was.
+3. **The level rule explains our attribution limit.** The design specification
+   §5 and `tests/host/run.sh` both record that every P1 hook point reports
+   `owner=vmlinux`, because a kprobe's recorded address is the probed
+   instruction rather than the caller. Latzo's rule says the *level* is what
+   classifies a method, and our sensor reports exactly that level correctly,
+   every time. What we cannot report is the caller — a different question, and
+   not one the taxonomy asks.
+4. **The taxonomy does not model phases at all**, which is why §2 is ours. It
+   classifies *methods* on three axes; it says nothing about the sequence
+   inside one. Our phase model and Latzo's dimensions are complementary: the
+   dimensions say where a method sits in the privilege order, our phases say
+   which of our observation points it must cross. Neither substitutes for the
+   other, and the report should present them as such rather than implying the
+   phases are widely accepted.
+
+---
+
 ## Sources
 
 Method and mechanism claims in this document come from a sourced research report
@@ -475,7 +750,7 @@ Falco kernel events; LKRG.
 (doi 10.1016/j.diin.2013.06.012); Palutke et al., DFRWS USA 2020; HyperLeech
 (RAID 2020); Styx (DFRWS EU 2018); Tuzel et al., DFRWS 2018; Wang et al. 2015;
 Cosseron et al., EuroSec '24; HITB 2007 anti-forensics tripwires;
-US20150381655A1; DCEPT; the ACM survey `10.1145/3759487`.
+US20150381655A1; DCEPT; the taxonomy survey (§9, doi `10.1016/j.diin.2019.01.001`).
 
 **False-positive quantification** — FlipShield, DRAMSec 2026; Syairozi & Arizal
 2025; the NORMA thesis and DTU honeytoken fingerprinting work.
@@ -484,3 +759,57 @@ US20150381655A1; DCEPT; the ACM survey `10.1145/3759487`.
 commit `7511bffe`, lines 455–511), `LITERATURE-REVIEW.md` (Findings 3, 7, 8, 9,
 10, 13), the design specification (§4, §6, §7, §8, §11, §14, §15), and
 `tw_main.c` / `tw_policy.h` as they stand.
+
+### Sources for §9 specifically
+
+Section 9 rests on one paper, one metric definition that paper quotes from
+another, and one metadata check of a second survey:
+
+- **Latzo, Palutke & Freiling (2019)**, doi `10.1016/j.diin.2019.01.001` — the
+  taxonomy, its three dimensions, Table 3.1 and the quality metrics. The
+  publisher blocked automated access (HTTP 403), so the text was read from two
+  open-access author dissertations that reproduce the paper as a chapter:
+  Palutke's thesis chapter 3
+  (`https://core.ac.uk/download/618216890.pdf`, Table 3.1 and §3.2) and Latzo's
+  dissertation chapter 4 (open.fau.de bitstream
+  `d27b0dee-8371-4a11-aaed-122caf502d54/content`, Table 4.1) — though the FAU
+  copy was served an anti-bot page on 2026-09-25 and yielded nothing.
+  **The published PDF was not read.** Table 3.1 as reproduced in §9.4 was
+  verified by layout-preserving extraction, page render, word coordinates and
+  cross-check against the paper's prose; see the method note under that table.
+- **Vömel & Freiling** — the three quality metrics in §9.3 (correctness,
+  atomicity, integrity) are quoted from this survey *as cited by* Latzo et al.,
+  which reuses them as its scoring criteria. Two Vömel & Freiling references
+  appear in the source: a 2011 Windows acquisition survey and a later one
+  introducing the generalised metrics. **Neither was read first-hand** — the
+  metrics reach this document through the survey, and are attributed in the
+  text as quoted from it. If they are quoted in the report, cite the survey.
+- **Dehfouli & Habibi Lashkari (2025)**, doi `10.1145/3764580` — metadata only
+  (Crossref/OpenAlex), plus its reference list. **Full text not read**; §9.5
+  says what therefore must not be claimed.
+
+**Tools used to verify Table 3.1**, recorded because the verification is the
+claim: `curl` (fetch), `pdftotext -layout` (text), `pdftotext -bbox`
+(coordinates), `pdftoppm -png -r 150` then visual inspection of page 46, and
+`pdftoppm`/prose cross-checks for the contested rows. Two DOI lookups were
+settled with `curl` against `doi.org` and `api.crossref.org` directly.
+
+### Citation corrections made 2026-09-25
+
+Two entries in this document's chain of sources were wrong, both inherited from
+the project's own earlier notes. Both are recorded here rather than silently
+repaired, because a reader checking our citations will hit the same two
+problems:
+
+1. **doi `10.1145/3759487` does not exist.** It was named in `LITERATURE-REVIEW.md`
+   (twice), `REQUIREMENTS.md` and this document, as the survey that would supply
+   the taxonomy. Verified dead by hand: `doi.org` → HTTP 404, Crossref →
+   "Resource not found", OpenAlex → no record, with two control DOIs resolving
+   normally in the same test. Replaced everywhere by the Latzo DOI above.
+2. **The phase model was presented as if it were cited.** It is not from the
+   literature; §2 is our own construct. See the correction in the provenance
+   block at the top of this document.
+
+Both corrections were found by a literature pass that checked citations against
+registries rather than trusting them. That should be the standing practice
+before any citation reaches the report.

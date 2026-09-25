@@ -329,9 +329,16 @@ and no delivered-versus-planned distinction, so it read as coverage the project
 does not have. It was replaced rather than annotated, because the defect was the
 shape of the list rather than its entries: a route is not a method, and a method
 is observable at some phases and invisible at others. The project had already
-committed to the replacement — `LITERATURE-REVIEW.md` records the ACM survey
-(doi `10.1145/3759487`) as "the strongest taxonomy citation found for enumerating
-routes in `REQUIREMENTS.md`, and replaces the current unsourced list".
+committed to the replacement — `LITERATURE-REVIEW.md` recorded an ACM survey as
+"the strongest taxonomy citation found for enumerating routes in
+`REQUIREMENTS.md`, and replaces the current unsourced list". That survey's DOI
+(`10.1145/3759487`) does not resolve and was wrong; the taxonomy source it
+should have named is Latzo, Palutke & Freiling (2019), doi
+`10.1016/j.diin.2019.01.001`, now cited in `ACQUISITION-METHODS.md` §9.
+
+The phase column below is `ACQUISITION-METHODS.md`'s own construct, not a
+published framework — §9 of that document records the search for one and the
+absence of a result.
 
 Coverage in one table. **Delivered** means a hook fires today; **stage** names
 the plan that adds it; **unobservable** means no hook can fire, for a structural

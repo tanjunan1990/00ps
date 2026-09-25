@@ -531,9 +531,25 @@ It belongs in the report beside the trust assumption, not omitted.
 
 ### For the coverage matrix
 
-The ACM survey *memory acquisition methods* is the strongest taxonomy citation
-found for enumerating routes in `REQUIREMENTS.md`, and replaces the current
+The strongest taxonomy citation found for enumerating routes in
+`REQUIREMENTS.md` is **Latzo, Palutke & Freiling, *A universal taxonomy and
+survey of forensic memory acquisition techniques*, Digital Investigation 28
+(2019) 56–69, doi `10.1016/j.diin.2019.01.001`**. It replaces the current
 unsourced list.
+
+**Correction (2026-09-25):** this entry previously named doi `10.1145/3759487`
+as that survey. That DOI does not exist — `doi.org` returns HTTP 404 and
+Crossref returns "Resource not found", while control DOIs resolve normally in
+the same test. The Latzo DOI above was verified by hand against Crossref
+(title, authors, journal, volume, pages all match). `ACQUISITION-METHODS.md`
+§9 now carries the taxonomy itself.
+
+Also relevant, and easy to mis-state: doi `10.1145/3764580` is a real 2025
+ACM Computing Surveys article (Dehfouli & Habibi Lashkari, *Memory Analysis for
+Malware Detection: A Comprehensive Survey Using the OSCAR Methodology*, CSUR
+58(4), article 86), but it is **not** a successor to the Latzo taxonomy. Its
+reference list cites Latzo et al., and its subject is memory analysis for
+malware detection, not acquisition taxonomy.
 
 ## Finding 10 — eBPF acquisition bypasses Section 4 completely, but it has a shape no legitimate code produces
 
@@ -982,5 +998,5 @@ kernel-export detection with a deceptive response, not any single element.
 - Export boundary, the leak window: [CloudTaser tier-2 enforcement](https://docs.cloudtaser.io/security/tier2-enforcement/)
 - Our own detectability as kprobe users: [Splunk "Cisco Isovalent – Kprobe Spike"](https://raw.githubusercontent.com/splunk/security_content/refs/heads/develop/detections/endpoint/cisco_isovalent___kprobe_spike.yml) · [Linux kernel forensics, kprobe abuse](https://bbs.kanxue.com/upload/attach/202007/767964_J5AKCEMWBFUQ655.pdf) · [eBPF rootkits, MITRE ATT&CK mapping](https://cylab.be/publications/90/download/2026-analyzing-ebpf-rootkits-through-the-mitre-attck-framework.pdf)
 - Correlation of read to send, patented: [US20240086558A1](https://patents.google.com/patent/US20240086558A1/en)
-- The countermeasure against our deception: [ACM survey, memory acquisition methods](https://dl.acm.org/doi/pdf/10.1145/3759487) · [viability of memory forensics in compromised environments](https://d-nb.info/1076120490/34) · [Palutke, countering anti-forensics with virtualization](https://net.cs.uni-bonn.de/fileadmin/user_upload/boes/Oberseminar/2021_palutke.pdf)
+- The countermeasure against our deception: [Latzo, Palutke & Freiling, A universal taxonomy and survey of forensic memory acquisition techniques](https://doi.org/10.1016/j.diin.2019.01.001) · [viability of memory forensics in compromised environments](https://d-nb.info/1076120490/34) · [Palutke, countering anti-forensics with virtualization](https://net.cs.uni-bonn.de/fileadmin/user_upload/boes/Oberseminar/2021_palutke.pdf)
 - Acquisition-side prior art: [Ratcliffe et al. 2022](https://researchr.org/publication/RatcliffeBOZ22/references) · [Styx (DFRWS EU 2018)](https://dfrws.org/sites/default/files/session-files/2018_EU_paper_styx-countering_robust_memory_acquisition.pdf) · [memory layout verification](https://www.mdpi.com/2079-9292/10/12/1380) · [SoK: Anti-Forensics Evolution (DFRWS US 2026)](https://dfrws.org/wp-content/uploads/2026/04/DFRWS_USA_2026_Camera_Ready_Paper_78.pdf) · [viability of memory forensics in compromised environments](https://d-nb.info/1076120490/34)
