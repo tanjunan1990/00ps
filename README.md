@@ -5,10 +5,11 @@ records who attempted it, and — for the covered memory routes — makes the
 acquisition succeed while returning data that is worthless to the examiner.
 
 **Status: research prototype.** The detection core (policy layer, attribution,
-canary, export-boundary observation) is implemented and unit-tested. The
-path-route deception is implemented. Host validation, export-path deception and
-concealment are planned — see [PROJECT-PLAN.md](docs/PROJECT-PLAN.md). No accuracy, latency or
-overhead measurement has been made on a host yet; the report says so.
+canary, export-boundary observation) is implemented and unit-tested. Path-route
+deception is implemented. Host validation, export-path deception and
+concealment are planned — see [PROJECT-PLAN.md](docs/PROJECT-PLAN.md). No
+accuracy, latency or overhead measurement has been made on a host yet; the
+report says so.
 
 Acquisition is treated as a set of **routes**, not a list of tools: cover the
 route and every tool that uses it is covered, including ones written later. The

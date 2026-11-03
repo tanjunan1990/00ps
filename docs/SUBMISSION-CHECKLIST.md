@@ -29,6 +29,15 @@ module whose `vermagic` does not match the running kernel; a `.ko` built for
 Release satisfies the wording without pretending it is portable, and the report
 explains the constraint.
 
+## 1a. Inputs still needed
+
+- [ ] **The IEEE report template** (`report-template-a4.docx`). It is not in
+      this workspace; fetch it from the module page before formatting. Drafting
+      can proceed in plain text, but the final page count depends on the real
+      template.
+- [ ] The marker's dropbox link and the exact file-naming convention.
+- [ ] A GitHub remote and collaborator access.
+
 ## 2. Pre-submission verification
 
 Run these from a **clean clone**, not the working tree.
