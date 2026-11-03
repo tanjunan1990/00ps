@@ -458,6 +458,30 @@ as demanded above. Requested approach, in order:
 Negative cases are part of the same work: ordinary module load and unload,
 driver activity, benign bulk disk and network writes, and failed module loads.
 
+### Decisions recorded 2026-11-03
+
+Recorded when the design was frozen. These are not new scope; they settle
+questions this document had left open, and the final design
+[`superpowers/specs/2026-11-03-final-design.md`](superpowers/specs/2026-11-03-final-design.md)
+carries them in full.
+
+1. **One spine.** `ja-poc` is the deliverable tree. `wf-new-poc` v0.5 is
+   harvested for its read-path mechanics and archived; `code/` remains the
+   historical userspace tool and is not shipped as the solution. Port map:
+   [`MERGE-NOTES.md`](MERGE-NOTES.md).
+2. **Junk content.** Zeros are rejected: AVML elides all-zero blocks, so a
+   zero-filled body can collapse the dump to an empty file. Until the decoy
+   corpus exists, the default is non-zero output; the target is structurally
+   plausible pages.
+3. **Concealment is time-boxed.** The ordinary vectors are either all closed or
+   the build is visible; the go/no-go is 20 November. A half-hidden sensor is
+   the cross-view fingerprint the literature says is worse than none.
+4. **The claim is bounded.** "All tools" means all tools on covered routes;
+   uncovered routes are named in the coverage table and in the report. It does
+   not mean universal coverage.
+5. **"Prevent" means prevent successful acquisition**, not prevent the attempt.
+   The attempt is recorded; the output is worthless.
+
 ### Open items
 
 **This is the single list.** Other documents point here rather than repeating
@@ -474,8 +498,9 @@ Unresolved decisions:
    rootkit in the cross-view literature. Closing the remaining structures raises
    both effort and the risk of kernel instability. Undecided whether to close
    all of them or close the practical ones and document the rest.
-3. **Whether junk should be zeros or random bytes.** The baseline defaults to
-   zeros, arguing they read as ordinary unmapped memory.
+3. **Whether junk should be zeros or random bytes.** *Resolved 2026-11-03 — see
+   Decisions recorded 2026-11-03, item 2.* Zeros are rejected (AVML elides
+   all-zero blocks); the default is non-zero output until the decoy corpus.
 4. **What numbers the evaluation commits to.** Target precision, recall,
    latency, and overhead, to be fixed *before* measurement.
 5. **The form of the deliverable.** No deadline was set on 2026-09-25, so scope
