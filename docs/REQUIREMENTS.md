@@ -66,14 +66,31 @@ actively tampers with the sensor. Hypervisor-, DMA-, and firmware-based acquisit
 are separate coverage questions and must not be claimed as supported without
 their own design and validation.
 
-**Current status: unmet.** The implementation in this workspace is
-[`tw_main.c`](../tw_main.c) — `tripwire_lkm.c` v0.4, renamed by P1 — plus the
-new policy, attribution and canary layers it is being rebuilt on. It scores
-userspace acquisition behaviour on three namespaces and poisons reads on the
-four physical/process memory paths. It does **not** detect kernel-internal
-memory copying or export: it has no probe on `kernel_write`, `kernel_sendmsg`,
-or any other export primitive, and it performs no code-owner attribution, so a
-module that copies RAM and writes it out is invisible to it.
+**Current status: unmet, and partly implemented.** The tree in this workspace is
+[`tw_main.c`](../tw_main.c) — `tripwire_lkm.c` v0.4, restructured by P1 — plus
+the policy, attribution and canary layers. As of the P1 commits it:
+
+- classifies every open through the policy layer (`tw_policy.h`) and poisons
+  reads on the four path-based memory channels;
+- carries a kprobe on `__kernel_write` that records the export boundary, and a
+  canary that can confirm content when the marker is inside the bytes written;
+- attributes code owner through `sprint_symbol()` and records the four
+  attribution questions, with `unknown` where the kernel cannot answer.
+
+It does **not** yet:
+
+- rewrite or poison the exported bytes. The export hook is detect-only, so a
+  module that copies RAM and writes it out is recorded, not deceived;
+- observe `kernel_sendmsg`, so kernel-to-network acquisition is invisible;
+- see a copy that calls nothing hookable — direct-map dereference, or a copy the
+  compiler inlined;
+- conceal itself: it appears in `lsmod`, in `dmesg`, and prints its canary
+  address at load.
+
+The requirement therefore remains **unmet** in the sense that matters: no
+accuracy, latency or overhead has been measured on a host, and the
+kernel-mode deception path does not exist. The 2026-11-03 final design is what
+closes it.
 
 Module-load logging and module-load blocking do not satisfy this requirement.
 They act on a module's entry and not on its behaviour, and neither observes a
@@ -560,10 +577,16 @@ rather than in a design section.
 
 ## Status and related documents
 
-The [project briefing](PROJECT-BRIEFING.md) describes the existing implementation
-and its limitations. The [source audit](SOURCE-AUDIT.md) and
-[historical validation](HISTORICAL-VALIDATION.md) distinguish reviewed behavior
-from earlier reported experiments.
+[HISTORY.md](HISTORY.md) covers the obsolete userspace tool: its design and
+limitations, the EC2 experimental results, and the audit that distinguishes
+reviewed behavior from earlier reported experiments. For the current
+implementation see [IMPLEMENTATION-BASELINE.md](IMPLEMENTATION-BASELINE.md), and
+for the map of all documents see [README.md](README.md).
+
+The implementation contract is the
+[2026-11-03 final design](superpowers/specs/2026-11-03-final-design.md), which
+supersedes the 2026-09-25 spec where the two differ. The dated plan to the
+29 November deadline is [PROJECT-PLAN.md](PROJECT-PLAN.md).
 
 This is a scope and evaluation requirements record, not a completed functional
 specification for deterrence. No implementation changes accompany this update.
