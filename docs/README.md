@@ -29,6 +29,9 @@ them will mislead you.
 | [RUNBOOK-HOST.md](RUNBOOK-HOST.md) | The ordered procedure for a validation session, including the containment test and its control run. |
 | [REPORT-OUTLINE.md](REPORT-OUTLINE.md) | The IEEE report plan: page budget, section argument, figures, citation plan and claims discipline. |
 | [USER-MANUAL.md](USER-MANUAL.md) | Draft operator manual: build, load, parameters, records, limits, troubleshooting. |
+| [MERGE-NOTES.md](MERGE-NOTES.md) | P1 port map: what v0.5 contributes, what is deliberately left behind, and the risks. |
+| [VIDEO-SCRIPT.md](VIDEO-SCRIPT.md) | The 5–10 minute demo script, including the control run that must not be cut. |
+| [AI-USE-STATEMENT.md](AI-USE-STATEMENT.md) | Draft generative-AI disclosure for submission. |
 
 If you read only one thing, read the final design and `PROJECT-PLAN.md`
 together. If you are implementing, read the 2026-09-25 spec for the P1 detail it
