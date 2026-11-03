@@ -1,0 +1,249 @@
+# Volatile Tripwire — user manual
+
+**Version:** draft 0.1, 2026-11-03.
+**Applies to:** the `ja-poc` tree before the P1 read-path merge. Parameters and
+paths will change; this file is regenerated before submission.
+
+---
+
+## 1. What this is
+
+`tripwire_lkm` is a loadable Linux kernel module. It watches for live-memory
+acquisition and, for the path-based memory channels, makes the acquisition
+succeed while returning junk instead of host memory.
+
+It is **not** a memory imager, and it does not decide whether a collector is
+authorised. Acquiring memory is a normal forensic act; this tool cannot tell
+an incident responder from an attacker, and does not try.
+
+It is also **not** invisible in this version. It appears in `lsmod`, writes to
+`dmesg`, and prints its canary address at load. Concealment is a separate,
+time-boxed piece of work (project plan P4).
+
+## 2. Requirements
+
+| Requirement | Value |
+|---|---|
+| Architecture | x86_64 only |
+| Kernel | the named test matrix; developed against Ubuntu `7.0.0-1012-aws` and compile-checked against 6.8 and 5.15 headers |
+| Privileges | root, to load and unload |
+| Kernel config | `CONFIG_MODULES`, `CONFIG_KPROBES`, `CONFIG_KALLSYMS`; `CONFIG_PROC_KCORE` for the kcore test case |
+| Secure Boot | must be off, or the module signed. An unsigned module will not load |
+| Lockdown | *integrity* mode (Ubuntu/Debian default) keeps kprobes and kcore; *confidentiality* mode denies them and the sensor cannot work |
+| Headers | `linux-headers-$(uname -r)` and `build-essential` to build |
+
+## 3. Build
+
+The deliverable is **source**, not a prebuilt `.ko`. Linux refuses a module
+whose `vermagic` does not match the running kernel, so a binary built for
+`7.0.0-1012-aws` will not load on `1013-aws` — same Ubuntu release, one ABI bump.
+
+On the target host:
+
+```sh
+make            # builds tripwire_lkm.ko for the running kernel
+make -C tools   # builds the test fixture, tw_fixture.ko
+make test       # 39 policy tests; runs anywhere with a C compiler
+```
+
+`make check` compares the built module's vermagic with the running kernel and
+exits non-zero on a mismatch.
+
+To compile-check without a loadable kernel (for example on macOS with Docker):
+
+```sh
+docker run --platform linux/amd64 -v "$PWD:/w" -w /w ubuntu:24.04 \
+  sh -c 'apt-get update -qq && apt-get install -y -qq linux-headers-generic \
+         build-essential >/dev/null && make'
+```
+
+That output is **never loadable** — it is bound to the headers it was built
+against. It catches undefined symbols, type errors and API mismatches only.
+
+## 4. Load
+
+```sh
+sudo insmod tripwire_lkm.ko
+```
+
+For a test session where another module must load afterwards (the fixture, or
+LiME), pass `block_modules=0`:
+
+```sh
+sudo insmod tripwire_lkm.ko block_modules=0
+```
+
+If you load with the default `block_modules=1`, **every later `insmod` fails
+with `-EPERM`**, including legitimate ones, and the only way out is
+`sudo rmmod tripwire_lkm` or a reboot. This is deliberate — it is the LiME
+defence — but it is a sharp edge in a laboratory.
+
+Check what armed:
+
+```sh
+sudo dmesg | tail -20
+```
+
+Expected:
+
+```
+tripwire: canary planted at <addr> len 4096
+tripwire: open hook armed on do_sys_openat2
+tripwire: capability manifest -- export boundary (optional, ...): ARMED (__kernel_write)
+tripwire: loaded (detect + resist; memory channels POISONED (junk reads))
+```
+
+If a hook did **not** arm, the manifest says so. A missing optional hook is
+reported, never silently absent. If the canary cannot be planted, the module
+refuses to load: a sensor whose only confirming signal cannot fire must not run
+and report clean.
+
+## 5. Parameters
+
+Pass at load time: `sudo insmod tripwire_lkm.ko <param>=<value> ...`
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `poison` | `1` | `1` = the open succeeds and reads are junked; `0` = opens of the memory channels fail with `-EACCES` |
+| `keep_bytes` | `65536` | Bytes at the start of each poisoned file passed through untouched, so headers (ELF, LiME) stay valid |
+| `junk_random` | `0` | `0` = zeros (reads as unmapped pages); `1` = random bytes |
+| `block_modules` | `1` | `1` = reject every later module load with `-EPERM` |
+
+Notes:
+
+- `keep_bytes` is per open file, not per read. A collector that seeks or reopens
+  restarts the window; this is a known limitation, fixed by the P1 merge.
+- `junk_random=1` looks like memory smear and is more obviously artificial than
+  zeros. Neither is structurally plausible; the decoy corpus replaces both.
+- If the read-path hooks cannot be armed, the module falls back to block mode
+  and warns. It never silently does less.
+
+## 6. Verify it is working
+
+### The test fixture
+
+The fixture is a controlled collector, separate from the sensor, so a detection
+can be checked against an independent expectation.
+
+```sh
+# Read the canary address from dmesg BEFORE clearing it
+CANARY=$(sudo dmesg | grep -o 'canary planted at [0-9a-f]*' | tail -1 | awk '{print $4}')
+
+# Positive: copy 4 KiB of host memory from the canary page and export it
+sudo insmod tools/tw_fixture.ko mode=0 ptr="0x$CANARY" len=4096 delay_s=0
+sudo dmesg | tail -3
+sudo rmmod tw_fixture
+```
+
+Expected: one `__kernel_write` record with `confirmed=1`, `kind=success`,
+`content=present`.
+
+```sh
+# Negative: export a buffer of unrelated bytes
+sudo insmod tools/tw_fixture.ko mode=1 len=65536 delay_s=0
+sudo dmesg | tail -3
+sudo rmmod tw_fixture
+```
+
+Expected: `kind=attempt`, `content=absent`, never `confirmed=1`.
+
+### The case matrix
+
+```sh
+sudo bash tests/host/run.sh
+```
+
+Nine cases, each stating its expectation before it looks and asserting against
+the sensor's record. It exits non-zero if any case fails, and refuses to exit
+clean if no case ran.
+
+## 7. Reading a record
+
+Records go to `dmesg` and look like:
+
+```
+tripwire: __kernel_write [attempt] confirmed=0 kind=attempt sig=0x02
+content=absent boundary=1 ctx=0(0x0) owner=vmlinux task=user:4242(insmod) ns:0
+auid=unset ses=4294967295 ns=...
+```
+
+| Field | Meaning |
+|---|---|
+| `where` | the hook that produced the record |
+| `confirmed` | `1` only when the content signal fired; never a suspicion |
+| `kind` | `attempt`, `success` (content confirmed) or `inferred` (shape only) |
+| `sig` | bitmask: `0x01` content, `0x02` boundary, `0x04` context, `0x08` stride |
+| `content` | `absent`, `present`, `unreadable`. `unreadable` is **not** `absent` |
+| `boundary` | an export primitive was entered |
+| `ctx` | context hits and namespace bits; context never confirms |
+| `owner` | `vmlinux`, `module:<name>`, `self` or `unknown` |
+| `task` | `user`, `kthread`, `io_worker` or `user_worker`, with tgid and comm |
+| `auid`, `ses` | audit identity; `unset` is recorded as unset, never as `0` |
+| `ns` | pid/mnt/net/ipc namespace inode numbers |
+
+Records are rate-limited to 10 per 5 seconds. When the limiter suppresses
+records, the kernel prints a `N callbacks suppressed` line — event loss is
+visible, not silent.
+
+## 8. Modes
+
+| Mode | How | Behaviour |
+|---|---|---|
+| Poison (default) | `poison=1` | the open succeeds, reads past `keep_bytes` are junk |
+| Block | `poison=0` | memory-channel opens fail with `-EACCES` |
+| Detect-only | not yet a parameter | planned: record, never rewrite. Today it is emulated by not loading the module |
+
+Block mode is **overt**: the collector sees the failure and knows something is
+there. It is a fallback, not the intended posture.
+
+## 9. Known limitations (this version)
+
+- Poisoning covers `read` and `pread64` only. `readv`, `preadv`, `splice`,
+  `sendfile`, `mmap`, `dup` and inherited descriptors are not covered yet.
+- Channels are matched by the path string the caller passed, not the resolved
+  path. Relative paths, symlinks and bind mounts can evade classification.
+- The fd binding is keyed by `(tgid, fd)` in a 256-entry table; collisions can
+  bind the wrong file, and an implicit close at process exit is not tracked.
+- The export hook is **detect-only**. A module that copies RAM and writes it out
+  is recorded, not deceived. That is P2/P3.
+- `kernel_sendmsg` is not hooked, so kernel-to-network acquisition is invisible.
+- No concealment: `lsmod`, `/sys/module`, `dmesg` and the kprobe list all show
+  it, and the canary address is printed at load for the test fixture.
+- No eBPF, swap, DMA or hypervisor coverage.
+- Evidence lives only in `dmesg`; there is no ring buffer yet.
+
+These are stated here because a manual that hides them teaches the operator to
+over-trust the tool.
+
+## 10. Unload
+
+```sh
+sudo rmmod tripwire_lkm
+```
+
+If it reports "Module is in use", a task still holds an open file on a poisoned
+channel; close it, or reboot. Unload **before** removing the kernel headers or
+rebuilding.
+
+## 11. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Unknown symbol ...` | a symbol the module links is not exported on this kernel | check the symbol audit; use a kernel in the named matrix |
+| `Operation not permitted` | Secure Boot, lockdown confidentiality, or `block_modules=1` still active | check `mokutil --sb-state`, `/sys/kernel/security/lockdown`, unload the module |
+| `insmod`: `Invalid module format` | vermagic mismatch | rebuild on the target (`make`) |
+| No canary line in dmesg | the load failed earlier | read the full dmesg; `tail -1` hides the first error |
+| Fixture `insmod` returns `-EPERM` | sensor loaded with `block_modules=1` | reload with `block_modules=0` |
+| No record for a case that should fire | printk rate limit | wait 6 seconds between cases, as `run.sh` does |
+| `content=unreadable` | the scan could not read the buffer | do not read it as "no canary"; it is a visibility gap |
+| `confirmed=0` on a real LiME dump | compressed LiME, or a route that is not covered | see the limitations |
+
+## 12. Safety and authorisation
+
+This module interferes with forensic collection. Use it only on systems you own
+or are authorised to modify, and never against an investigation you are not
+party to. It is dual-use: the same behaviour that protects a host from
+unauthorised collection also obstructs a legitimate examiner.
+
+The sensor makes no attempt to judge intent. A record is evidence of behaviour,
+not of wrongdoing.

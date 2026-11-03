@@ -27,6 +27,8 @@ them will mislead you.
 | [superpowers/plans/2026-09-25-p1-detection-core.md](superpowers/plans/2026-09-25-p1-detection-core.md) | The P1 implementation plan. P2–P6 are planned later. |
 | [PROJECT-PLAN.md](PROJECT-PLAN.md) | **The project plan.** Dates, owners, cut lines and deliverables to 29 November 2026. |
 | [RUNBOOK-HOST.md](RUNBOOK-HOST.md) | The ordered procedure for a validation session, including the containment test and its control run. |
+| [REPORT-OUTLINE.md](REPORT-OUTLINE.md) | The IEEE report plan: page budget, section argument, figures, citation plan and claims discipline. |
+| [USER-MANUAL.md](USER-MANUAL.md) | Draft operator manual: build, load, parameters, records, limits, troubleshooting. |
 
 If you read only one thing, read the final design and `PROJECT-PLAN.md`
 together. If you are implementing, read the 2026-09-25 spec for the P1 detail it
