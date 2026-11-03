@@ -10,7 +10,10 @@
 > `PARTIAL-MEMORY-DETECTION.md`, `HISTORICAL-VALIDATION.md`, `BEGINNER-GUIDE.md`
 > and the two design specifications under `superpowers/specs/` — were removed
 > from the working tree. Their **full text remains in git history**, in the
-> commit immediately before this file was added.
+> commit immediately before this file was added. The proposal, the full
+> validation notes and the briefing are also preserved as primary sources under
+> [`history/`](history/README.md), so the report can cite them without leaving
+> this repository.
 
 ## What the tool was
 

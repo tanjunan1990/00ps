@@ -38,6 +38,10 @@ EC2 experimental results — including the motivating one, **LiME was not caught
 the behavioral limitations found in its code, and the corrections the 2026-09-20
 audit made.
 
+The proposal, the full validation notes and the project briefing are preserved
+as primary sources in [history/](history/README.md). The proposal describes the
+userspace detector, not the kernel module; the report has to explain that pivot.
+
 Seven documents were folded into it and removed from the working tree on
 2026-09-25: `PROJECT-BRIEFING.md`, `SOURCE-AUDIT.md`,
 `PARTIAL-MEMORY-DETECTION.md`, `HISTORICAL-VALIDATION.md`, `BEGINNER-GUIDE.md`,
