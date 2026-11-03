@@ -26,6 +26,7 @@ them will mislead you.
 | [superpowers/specs/2026-09-25-tripwire-lkm-design.md](superpowers/specs/2026-09-25-tripwire-lkm-design.md) | The 2026-09-25 design spec and the reasoning record. |
 | [superpowers/plans/2026-09-25-p1-detection-core.md](superpowers/plans/2026-09-25-p1-detection-core.md) | The P1 implementation plan. P2–P6 are planned later. |
 | [PROJECT-PLAN.md](PROJECT-PLAN.md) | **The project plan.** Dates, owners, cut lines and deliverables to 29 November 2026. |
+| [RUNBOOK-HOST.md](RUNBOOK-HOST.md) | The ordered procedure for a validation session, including the containment test and its control run. |
 
 If you read only one thing, read the final design and `PROJECT-PLAN.md`
 together. If you are implementing, read the 2026-09-25 spec for the P1 detail it
