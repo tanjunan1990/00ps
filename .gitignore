@@ -16,6 +16,11 @@ tests/test_policy
 # fixture output
 *.img
 
+# evaluation captures (large, may contain host data; recorded by hash instead)
+*.lime
+*.raw
+*.dump
+
 # macOS
 .DS_Store
 

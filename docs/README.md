@@ -32,6 +32,11 @@ them will mislead you.
 | [MERGE-NOTES.md](MERGE-NOTES.md) | P1 port map: what v0.5 contributes, what is deliberately left behind, and the risks. |
 | [VIDEO-SCRIPT.md](VIDEO-SCRIPT.md) | The 5–10 minute demo script, including the control run that must not be cut. |
 | [AI-USE-STATEMENT.md](AI-USE-STATEMENT.md) | Draft generative-AI disclosure for submission. |
+| [SUBMISSION-CHECKLIST.md](SUBMISSION-CHECKLIST.md) | What must exist before 29 November, the clean-clone checks, and the traps. |
+
+Evaluation artifacts live in [`../results/`](../results/README.md), indexed by
+[`../results/INDEX.md`](../results/INDEX.md). No number goes in the report
+unless it traces to a run directory there.
 
 If you read only one thing, read the final design and `PROJECT-PLAN.md`
 together. If you are implementing, read the 2026-09-25 spec for the P1 detail it

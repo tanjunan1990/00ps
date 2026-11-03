@@ -1,0 +1,111 @@
+# Volatile Tripwire
+
+A loadable Linux kernel module that detects live volatile-data acquisition,
+records who attempted it, and — for the covered memory routes — makes the
+acquisition succeed while returning data that is worthless to the examiner.
+
+**Status: research prototype.** The detection core (policy layer, attribution,
+canary, export-boundary observation) is implemented and unit-tested. The
+path-route deception is implemented. Host validation, export-path deception and
+concealment are planned — see [PROJECT-PLAN.md](docs/PROJECT-PLAN.md). No accuracy, latency or
+overhead measurement has been made on a host yet; the report says so.
+
+Acquisition is treated as a set of **routes**, not a list of tools: cover the
+route and every tool that uses it is covered, including ones written later. The
+coverage table, with what is delivered, planned and structurally out of reach,
+is §5 of the [final design](docs/superpowers/specs/2026-11-03-final-design.md).
+
+## What it does
+
+- **Observes** opens and reads of the four path-based memory channels, the
+  kernel export boundary, and module loads.
+- **Attributes** each event: whose code ran, which task, which login session,
+  which namespaces — with `unknown` recorded as unknown.
+- **Deceives** reads on the path-based memory channels: the open succeeds and
+  the bytes past a header window are replaced.
+- **Records** the attempt in `dmesg` (an in-memory ring buffer is planned).
+- **Conceals** itself — planned, time-boxed, and not claimed in this version.
+
+## What it does not do
+
+- It does not prevent the attempt. Absolute prevention is not available to a
+  loadable module: root can unload it, and DMA and hypervisor reads happen below
+  it.
+- It does not cover every route. Direct-map copies that call nothing hookable,
+  eBPF acquisition, swap, DMA, firmware and cold boot are out of reach or
+  unbuilt, and are named as such.
+- It does not survive a validation-aware examiner: a planted known string will
+  be absent from a deceived dump. The examiner can detect the tampering; they
+  cannot recover the memory.
+- It does not decide intent. A record is evidence of behaviour, not wrongdoing.
+
+## Build
+
+The deliverable is source, not a prebuilt `.ko`: Linux refuses a module whose
+`vermagic` does not match the running kernel. Build on the target.
+
+```sh
+sudo apt-get install -y "linux-headers-$(uname -r)" build-essential
+make            # tripwire_lkm.ko
+make -C tools   # tw_fixture.ko, the ground-truth collector
+make test       # policy unit tests; no kernel required
+```
+
+`make check` compares the built module's vermagic against the running kernel.
+
+## Run
+
+```sh
+sudo insmod tripwire_lkm.ko block_modules=0   # 0 so the fixture can load after
+sudo dmesg | tail -20                         # capability manifest
+sudo bash tests/host/run.sh                   # the case matrix
+sudo rmmod tripwire_lkm
+```
+
+Parameters and record fields are documented in the
+[user manual](docs/USER-MANUAL.md). **The default `block_modules=1` rejects
+every later module load**, including the test fixture — pass `0` in a lab.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `tw_main.c` | hooks, probe arming, response wiring |
+| `tw_policy.h` | every decision; pure C, compiles in kernel and user space |
+| `tw_attrib.c` | the four attribution questions |
+| `tw_canary.c` | the content marker |
+| `tests/` | policy unit tests and the on-host case matrix |
+| `tools/tw_fixture.c` | controlled collector used as ground truth |
+| `results/` | evaluation artifacts and their index |
+| `docs/` | design, plan, manual, literature, runbook |
+
+## Documentation
+
+Start at [docs/README.md](docs/README.md). The two documents to read first are
+the [final design](docs/superpowers/specs/2026-11-03-final-design.md) and the
+[project plan](docs/PROJECT-PLAN.md).
+
+## Requirements
+
+x86_64 Linux; root; `CONFIG_MODULES`, `CONFIG_KPROBES`, `CONFIG_KALLSYMS`;
+Secure Boot off or the module signed; lockdown in *integrity* mode (Ubuntu's
+default) — *confidentiality* mode denies kprobes and kcore and the sensor
+cannot work.
+
+## Ethics
+
+This module interferes with forensic collection. Use it only on systems you own
+or are authorised to modify. It is dual-use: the same behaviour that protects a
+host from unauthorised collection obstructs a legitimate examiner. See
+[USER-MANUAL.md §12](docs/USER-MANUAL.md).
+
+## License
+
+GPL-2.0-only. The module must be GPL-compatible because it uses GPL-only kernel
+symbols (`sprint_symbol` is `EXPORT_SYMBOL_GPL`). See [LICENSE](LICENSE).
+
+## Authors
+
+Course project for ICT3215 Digital Forensics, Singapore Institute of Technology.
+Names and the generative-AI disclosure are in
+[docs/AI-USE-STATEMENT.md](docs/AI-USE-STATEMENT.md).

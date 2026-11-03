@@ -1,0 +1,34 @@
+# Results index
+
+The single summary table. Filled in at the end of a session, from the run
+directories — never during, and never by hand from memory.
+
+`detected` and `contained` are counts out of `runs`. `contained` applies only
+to deception routes; for detect-only routes it is `—`.
+
+| Case | Tool | Route | Runs | Detected | Contained | p95 latency | Notes |
+|---|---|---|---|---|---|---|---|
+| P-LIME-DISK | LiME (disk, `format=lime`) | module → `kernel_write` | | | | | |
+| P-LIME-TCP | LiME (network) | module → `kernel_sendmsg` | | | | | detect-only until P3 |
+| P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | | | | | canary cannot confirm |
+| P-AVML | AVML | `/proc/kcore` | | | | | |
+| P-DD-DEVMEM | `dd` | `/dev/mem` | | | | | |
+| P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
+| P-GCORE | `gcore` | `/proc/<pid>/mem` | | | | | |
+| P-PVM-READV | custom | `process_vm_readv` | | | | | detect-only |
+| P-FIXTURE-CANARY | fixture `mode=0` | `__kernel_write` | | | | | |
+| P-SWEEP | custom | `/proc/<pid>/*` | | | | | detect-only |
+| C-LIME-DISK | LiME, sensor unloaded | module → `kernel_write` | | | | | control; secret must be present |
+| N-PS | `ps` | metadata | | | | | must not confirm |
+| N-TOP | `top` | metadata | | | | | must not confirm |
+| N-APT | `apt-get` | metadata + bulk I/O | | | | | must not confirm |
+| N-BACKUP | `tar` | bulk disk I/O | | | | | must not confirm |
+| N-COMPILE | `make` | bulk I/O + fork | | | | | must not confirm |
+| N-KEXEC | `kexec` | kernel image load | | | | | out of scope; record |
+| N-MODLOAD-FAIL | failed `insmod` | module load | | | | | must not confirm |
+
+## Session notes
+
+| Date | Kernel | Host | Commit | Operator |
+|---|---|---|---|---|
+| | | | | |

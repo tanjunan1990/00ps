@@ -58,21 +58,21 @@ its own days. The 20 November date is a decision point, not a start date.
 
 **Then, in the repository:**
 
-- [ ] Commit the pending doc consolidation properly: `git add docs/HISTORY.md`
-      **before** committing, or the staged deletions leave `README.md` pointing
-      at a file that is not in the commit.
-- [ ] Fix the stale status paragraph in `docs/REQUIREMENTS.md` (lines 69–76):
-      the tree *does* have an `__kernel_write` probe, code-owner attribution and
-      a policy layer; the 2-of-3 rule is context, not the trigger.
-- [ ] Add `PROJECT-PLAN.md` and the final design to `docs/README.md`.
+- [x] Commit the pending doc consolidation properly: `git add docs/HISTORY.md`
+      **before** committing (done 2026-11-03, `babbc98`).
+- [x] Fix the stale status paragraph in `docs/REQUIREMENTS.md` (done, and the
+      2026-11-03 decisions recorded below it).
+- [x] Add `PROJECT-PLAN.md` and the final design to `docs/README.md`.
 - [ ] Create the GitHub repository for the deliverable, push `main`, add B as a
       collaborator. `ja-poc` currently has **no remote**; the assignment
-      requires one.
-- [ ] Tag `v0.1-p1` so the pre-merge state is recoverable.
-- [ ] Archive `wf-new-poc` as a branch or a tag (`archive/wf-v0.5`) so B's work
-      is credited and nothing is lost.
-- [ ] Copy the proposal and the old tool's evaluation notes into `docs/history/`
-      so the report can cite them without reaching into `code/`.
+      requires one. **Blocked: needs a remote and credentials.**
+- [x] Tag `v0.1-p1` so the pre-merge state is recoverable.
+- [x] Archive `wf-new-poc` on branch `archive/wf-v0.5`, tag `archive-wf-v0.5`,
+      with a README that credits what it contributed and records what it lacked.
+- [x] Copy the proposal and the old tool's evaluation notes into `docs/history/`.
+
+The decision meeting is the one P0 item that cannot be ticked by working on the
+repository; it is recorded here as outstanding until both people confirm.
 
 **Exit:** one repository, one design document, both people named on the
 decision, remote reachable.
