@@ -203,6 +203,7 @@ What was built, what was measured, what remains. No new claims.
 | Table II | Detection and containment by tool | evaluation runs | P5 |
 | Table III | Overhead, latency, stability | evaluation runs | P5 |
 | Table IV | Prior art vs this work | literature review §novelty | now |
+| Table V | Hook inventory: symbol, mechanism, job, required/optional | source at submission | P1 merge |
 
 Two figures is enough for a 9-page paper. Do not add a screenshot of `dmesg`;
 put the record format in a short listing instead.

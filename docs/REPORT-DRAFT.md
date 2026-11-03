@@ -307,6 +307,164 @@ concealment is reported as partial.
 
 ---
 
+### 5. Implementation
+
+The sensor is a single out-of-tree module, `tripwire_lkm`, built from four
+translation units. `tw_main.c` holds the hooks and the response wiring;
+`tw_policy.h` holds every decision as pure C that compiles in both kernel and
+user space; `tw_attrib.c` answers the attribution questions; `tw_canary.c`
+plants and scans the marker. kbuild builds only the objects named in
+`tripwire_lkm-y`, and a source file missing from that list is not compiled at
+all. The project hit that false green twice, which is why the build itself is
+now the check.
+
+**Hooks.** Table V lists the probe set. Each hook is classified in source as
+*required* or *optional*. A required hook that fails to register aborts the
+load with the symbol name and the error; an optional hook that fails warns,
+records the failure in module state, and is surfaced in the manifest. The
+distinction is not cosmetic: `-ENOENT` means the symbol is absent from
+kallsyms, which is a different fact from "registration was refused", and the
+two are reported separately.
+
+*[Table V — hook inventory: symbol, mechanism, job, required/optional, state.
+Generated from the source at submission; the table below is the current set.]*
+
+| Symbol | Mechanism | Job | State |
+|---|---|---|---|
+| `do_sys_openat2` (fallback: `__x64_sys_openat`, `__x64_sys_open`) | kprobe + kretprobe | classify and bind | implemented |
+| `__x64_sys_read`, `__x64_sys_pread64` | kretprobe | rewrite the caller's buffer | implemented |
+| `__x64_sys_readv`, `preadv`, `preadv2` | kretprobe | rewrite iovecs | in merge |
+| `__x64_sys_close`, `__fput` | kprobe | release the binding | implemented / in merge |
+| `__kernel_write` | kprobe | export-boundary observation | implemented, detect-only |
+| page-copy primitive | kprobe | export deception | planned |
+| `do_init_module`, `load_module` | kprobe | module-load evidence, blocking | implemented |
+| `__x64_sys_process_vm_readv` | kprobe | detect only | in merge |
+| `io_read` | kprobe | io_uring reads | in merge, guarded |
+| `bpf()` / LSM program load | kprobe / LSM | eBPF attempt | planned |
+
+**Capability manifest.** At load the module prints which hooks armed and which
+did not. This exists because the concealment requirement conflicts with the
+reporting requirement: a concealed sensor that failed to arm is otherwise
+indistinguishable from a clean host. The manifest is the smallest thing that
+resolves the conflict without concealment — a human at load time can see the
+sensor's actual surface, and two machines' manifests can be compared. It is
+printed before concealment is applied, so the concealed build retains it only
+through the authenticated channel described in §4.5.
+
+**Marker.** `tw_canary` allocates one order-0 page at load and fills its first
+32 bytes with random data. The page is in the direct map, so it is present in a
+physical image and not only in a path-read image. The module plants the marker
+before arming any hook and refuses to load if the allocation fails: a sensor
+whose only confirming signal cannot fire must not run and report a clean host.
+The address is printed for the test fixture; the concealed build removes that
+line, and the test then learns the address through the authenticated channel.
+
+**Policy tests.** The decision rules are covered by 39 unit tests that run on
+any machine with a C compiler. This is what makes the design testable at all:
+the development host is arm64 macOS and cannot load a module, so a rule that
+was not unit-tested would be exercised for the first time on the validation
+host. The tests cover path classification, the keep-window arithmetic, the
+signal-accumulation rule, the attempt/success distinction, and the rule that an
+unreadable scan is never reported as absent.
+
+**Ground truth.** The fixture module, `tw_fixture.ko`, is built separately from
+the sensor and shares no code with it. It copies from a caller-supplied kernel
+address, or exports a buffer of unrelated bytes, in one write or in chunks,
+immediately or from a workqueue. It exists so that a positive case can be
+constructed without LiME, and so that the expected result is the fixture's
+behaviour rather than the sensor's own record.
+
+**Portability.** The module is distributed as source. Linux refuses a module
+whose `vermagic` string does not match the running kernel's, so a prebuilt
+`.ko` is not portable even across an ABI bump of the same distribution; the
+build happens on the target. A Docker compile check against older headers
+catches undefined symbols and API mismatches but exercises nothing at runtime,
+and the paper does not present it as validation. The supported environment is a
+named kernel matrix, not "Linux".
+
+---
+
+### 6. Evaluation
+
+*Placeholder. The protocol is fixed in [REPORT-OUTLINE.md](REPORT-OUTLINE.md)
+and the run schema in [results/README.md](../results/README.md); the numbers
+and both tables are written after the evaluation, from
+[results/INDEX.md](../results/INDEX.md).*
+
+The protocol: ten runs per case, randomised order, fresh state, on the named
+kernel; ground truth is the fixture and a planted 64-byte secret, never the
+alert; every positive case has a control run with the sensor disabled; the
+negative set is ordinary administration, and its false positives are reported
+rather than suppressed.
+
+---
+
+### 7. Discussion and limitations
+
+The claim this paper makes is deliberately narrow, and the limits are part of
+it rather than an appendix.
+
+**A validation-aware examiner defeats the deception.** If the examiner writes a
+unique string into memory, acquires, and searches the image, the string is
+absent. They learn that the image is not the host's, though they do not recover
+the memory. No content-substitution scheme can avoid this: the only defence
+would be to pass through the page containing their string, and the sensor
+cannot know which page that is. The tool's value is therefore against routine
+collection, and against an examiner who does not validate — which is the common
+case, but not all of it.
+
+**Some routes are invisible by construction.** A collector that dereferences
+the direct map in a plain load, or whose copy is inlined, calls nothing that can
+be hooked. On x86_64 the linear map is present and writable, and the kernel
+cannot un-present it without breaking itself. This is a property of in-guest
+observation, not a missing probe, and no additional hooking mechanism changes
+it.
+
+**The sensor is below the adversary, not above it.** Root can unload the
+module, patch the kernel, or disable kprobes. DMA and PCIe devices, hypervisor
+snapshots, firmware and cold boot all read memory below the kernel. The tool
+detects and deceives within a trust boundary it states; it is not resistance to
+a stronger kernel.
+
+**Compressed acquisition cannot be content-confirmed.** A collector that
+deflates each page before export presents bytes that do not contain the marker,
+so the content signal cannot fire and the run is recorded as an attempt. The
+export-boundary signal still records it. This is a documented gap, not a
+covered case.
+
+**Threats to validity.** The fixture is written by the same team as the sensor,
+so it may overstate detection; LiME is the external confirmation. The
+evaluation is one kernel family on x86_64, so the matrix is named and the claim
+is bounded to it. Prevalence on a real host is unknown, so every operating
+point is conditional, and the base-rate argument in §4.3 says the false-positive
+rate matters more than the true-positive rate at low prevalence. Instrumentation
+heavy enough to change the collector's behaviour would invalidate its own
+measurements; the overhead table is the check.
+
+**Dual use.** The same behaviour that protects a host from unauthorised
+collection obstructs a legitimate examiner. The tool makes no attempt to judge
+intent, and a record is evidence of behaviour rather than of wrongdoing. Its
+appropriate use is on systems the operator owns or is authorised to modify, as
+part of a defensive posture; the report does not present it as a way to obstruct
+an investigation one is not party to.
+
+---
+
+### 8. Conclusion
+
+*Placeholder — three sentences, written last.*
+
+This paper presented a kernel-level approach to preventing successful volatile
+memory acquisition: acquisition is allowed to complete, the exported bytes are
+replaced at the page-copy primitive so the collector's own integrity check
+passes, and the attempt is attributed and recorded. Against `<tools>` on
+`<kernel>`, the module detected `<n>/<m>` and contained `<n>/<m>` runs, with the
+control run confirming that the containment was caused by the sensor. The
+approach is bounded by what in-guest observation can see, and the paper states
+those bounds rather than claiming universal coverage.
+
+---
+
 ### References (working list — verify before submission)
 
 [1] J. Stüttgen and M. Cohen, "Anti-forensic resilient memory acquisition,"
