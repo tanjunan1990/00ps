@@ -1,0 +1,371 @@
+# Report draft — sections 1–4
+
+**Status:** draft, 2026-11-03. Sections 1–4 only; the abstract, evaluation and
+conclusion wait for frozen numbers. Written in IEEE conference register but in
+Markdown, to be pasted into `report-template-a4.docx` (not yet in this
+workspace).
+
+Citation keys are `[n]`. Entries marked **resolve** need page numbers, author
+lists or a DOI before submission; none of the technical claims depends on an
+unverified detail.
+
+---
+
+## Volatile Tripwire: Deceiving Live Memory Acquisition in the Linux Kernel
+
+*A. Author, B. Author*
+*Singapore Institute of Technology*
+
+### Abstract
+
+*Placeholder. Write last, from the frozen numbers. Skeleton in
+[REPORT-OUTLINE.md](REPORT-OUTLINE.md).*
+
+---
+
+### 1. Introduction
+
+Volatile data is the part of a system's state that changes or disappears as it
+runs: physical memory, process memory, process metadata, network state, kernel
+state, and the swap that holds pages evicted from RAM. It is also the evidence
+most likely to be lost first, which is why live acquisition — capturing memory
+from a running host — is a standard step in incident response and in forensic
+examination [1], [2].
+
+On Linux, the common collectors take one of two shapes. Path-based tools read a
+memory interface such as `/proc/kcore` or `/dev/mem` from userspace; AVML is the
+best-known example [15]. Kernel-based tools load a module, walk the direct map
+or `iomem_resource`, copy pages inside the kernel, and export them to a file or
+socket; LiME is the reference implementation [11].
+More recently, LEMON acquires memory through an in-kernel eBPF program without
+loading any module at all, writing the standard LiME image format and bypassing
+the module-loading restrictions that motivated it [10].
+
+An earlier iteration of this work built a userspace detector for this problem.
+It observed the memory interfaces, grouped reads by session, and computed
+distinct-byte coverage and cross-process breadth. Evaluated on a live Ubuntu
+instance, it caught AVML: a real third-party tool, detected by measurement
+rather than by name. It did not catch LiME. LiME copies memory inside the
+kernel and never opens a watched path, so from the detector's observation point
+nothing happened. That negative result is the starting point of this paper.
+
+The obvious response is to block acquisition. We argue that blocking is the
+wrong response for this problem, for two reasons. First, a block is a signal:
+an `-EACCES` on `/proc/kcore`, or a refused `insmod`, tells the examiner that
+something is defending the host, and an examiner who knows that can change
+route — to a network export, to a hardware acquisition, to a different host.
+Second, blocking cannot be complete: the interfaces that can be refused are a
+subset of the routes that can be used. A defender who blocks the paths has
+moved the problem rather than solved it.
+
+This paper takes the opposite posture. Acquisition is allowed to succeed. The
+bytes are replaced with data that is consistent with the collector's own
+expectations — the right size, the right format, a matching digest — but
+worthless. The attempt is recorded with enough attribution to identify the
+task and session that made it. Where concealment is enabled, nothing on the
+host tells the examiner to try again by another route. The examiner leaves with
+one image, believes it, and does not escalate.
+
+The contributions are:
+
+1. **Acquisition modelled as routes, not tools.** A route is a sequence of
+   kernel operations; a tool is one program that uses it. Covering routes covers
+   tools that do not exist yet, and makes the coverage claim falsifiable.
+2. **Content-based confirmation.** A random marker planted in kernel memory is
+   the only signal that confirms acquisition; volume and boundary observations
+   are recorded but never confirm. This avoids the base-rate problem that makes
+   threshold tuning fail [17].
+3. **Deception ordered around the collector's integrity check.** The rewrite
+   happens at the page-copy primitive, before the collector computes its output
+   digest, so the collector's own hash covers the substituted bytes. Rewriting
+   at the export wrapper produces a file whose digest proves tampering.
+4. **A measured evaluation with a control.** The containment claim is supported
+   by running the same acquisition with the sensor disabled and showing the
+   planted content present. Reports of security tools rarely include the run
+   that would falsify them; we make it a required case.
+
+We also state what the tool does not do. A validation-aware examiner who plants
+a known string and searches the image will find it absent, and will know the
+image was altered — though they will not recover the memory. DMA, hypervisor
+snapshots, firmware and cold boot happen below a kernel module and are out of
+scope. A collector that copies the direct map in an inlined loop calls nothing
+that can be hooked, at any layer. These are properties of in-guest observation,
+not missing features, and they bound the claim.
+
+---
+
+### 2. Background and related work
+
+#### 2.1 Acquisition methods
+
+Latzo, Palutke and Freiling classify acquisition techniques by where the
+highest-privileged code that touches the memory runs, and by whether the
+acquisition terminates the running system [5]. The classification matters here
+because it predicts observability: a method whose privileged code runs in the
+kernel and never calls a hookable function is invisible to a sensor that
+observes calls, regardless of how many tools implement it.
+
+LiME is the reference kernel-level collector. It walks `iomem_resource`, maps
+each System RAM page, copies it into a bounce buffer, and writes the buffer to
+a file with `kernel_write()` or to a socket with `kernel_sendmsg()` [11]. It
+never opens `/proc/kcore`, `/dev/mem` or `/proc/<pid>/mem`. AVML reads the path
+interfaces from userspace [15]. LEMON replaces the module with an eBPF program
+that reads kernel memory through BPF helpers and exports through a map or ring
+buffer [10]. The three exercise different routes, which is the reason a
+tool-list approach to coverage fails.
+
+#### 2.2 Detection
+
+Tracee ships TRC-1021, a rule that fires on a readable open of `/proc/kcore`,
+implemented against an LSM file-open hook [12]. This is prior art for the
+simplest detection case, and we do not claim it. Whole-system provenance
+systems such as CamFlow show the value of relating events rather than scoring
+them independently [3]; our use of session and task grouping is a weaker,
+cheaper version of the same idea, chosen because the sensor must stay small
+enough to sit in a kernel module.
+
+Detection of malicious eBPF is an established area with shipping tools and
+academic detectors. Detecting eBPF specifically as an *acquisition* vector is
+not, to our knowledge, covered; we treat it as future work rather than claim it.
+
+#### 2.3 Anti-forensics and deception
+
+Deception is established in memory security, in two forms. DecMS migrates
+evidence away from an attacker who tries to destroy it, and lets the attacker
+believe the destruction succeeded [13]. MAYAVI redirects memory reads in
+hardware, to honey or random data, and evaluates the effect on ransomware and
+spyware [14]. ForensicGuard uses deception in the opposite direction: a
+honeypot access triggers acquisition, rather than spoiling one. Canary and
+honeytoken content in memory is also prior art, aimed at detecting memory
+scraping.
+
+Our claim is narrower than any of these and is a pairing rather than an
+invention: a software, in-kernel deception applied at the acquisition export
+boundary, so that a collector's image completes and is worthless. DecMS inverts
+the beneficiary; MAYAVI is the hardware analogue; neither is this.
+
+#### 2.4 Concealment
+
+Hiding a module conventionally means unlinking it from the module list and
+removing its sysfs entries. Nagy et al. show that this is detectable by cross-view
+comparison — the module is absent from one view and present in another — and
+that the technique generalises across several kernel structures [6]. This is
+why we treat concealment as all-or-none: a partial job is the fingerprint the
+countermeasure looks for. It also means concealment is not a contribution of
+this work; it is a deployment property, and it is time-boxed in our plan.
+
+#### 2.5 What is not novel
+
+Table IV, adapted from the project's literature review, separates the prior art
+from the claim. The honest headline is that no single element is new: kcore
+detection is Tracee's, export-boundary observation is shipped by Tracee as a
+rootkit event, content canaries are patented, and cross-view concealment
+detection is published. The contribution is the measured combination —
+kernel-export observation with a deceptive response, ordered around the
+collector's integrity check — plus a coverage model that states its own holes.
+
+---
+
+### 3. Threat model and scope
+
+**Adversary.** An examiner with root on the host, using ordinary tools: LiME,
+AVML, `dd`, `gcore`, Volatility. The examiner is competent but not omniscient;
+they run an acquisition, check that it produced a plausible image, and move on.
+The interesting case is the one who validates.
+
+**Trust assumptions.** The sensor is loaded before the acquisition starts, and
+the kernel is not actively hostile to it. Root can unload the module, patch the
+kernel, or read memory by DMA; this work is not resistance to a stronger
+kernel, and the report does not claim it is.
+
+**Claim.** The tool prevents *successful* acquisition on the covered routes: the
+operation succeeds, the output is worthless, and the attempt is recorded. It
+does not prevent the attempt.
+
+**The five-minute model.** After a dump lands, an examiner typically checks its
+size against RAM, checks the format, opens it in a parser, and may grep for a
+string they know is in memory. The design is built against that sequence. Size
+and format are preserved, the content is structurally plausible, and two dumps
+differ as real memory would. The known-string check is the one that succeeds
+against us, and §7 says so.
+
+**Out of scope**, named wherever coverage is described: DMA and PCIe devices,
+hypervisor snapshots, firmware and SMM, cold boot, CPU registers, and inlined
+direct-map copies that call nothing hookable. The tool is x86_64 only and is
+evaluated on a named kernel matrix, not on "Linux".
+
+---
+
+### 4. Design
+
+#### 4.1 Routes, not tools
+
+A route is a set of kernel operations that together move host memory to the
+collector. The design enumerates routes, assigns each one an observable phase
+and a response, and reports the result in a coverage table with three states:
+delivered, planned, or structurally unobservable. The table is the claim. It
+also makes the claim falsifiable: a reader can check a route we did not list.
+
+The routes that are covered by deception are the path-based memory channels
+(`/proc/kcore`, `/dev/mem`, `/dev/crash`, `/proc/<pid>/mem`) and, in the
+planned stage, the kernel export boundary. Routes that are observed but not
+deceived — process metadata, network state, kernel state — are detect-only,
+because faking `/proc` globally breaks `ps`, `systemd` and monitoring, and the
+resulting outage is itself a signal.
+
+#### 4.2 Architecture
+
+The module has four processing layers, in the order an event flows through
+them — hooks, attribution, policy, response — with an evidence layer behind
+them all.
+
+The hooks observe and never decide. They read the arguments, build a
+`struct tw_signals`, and hand it on. Every decision lives in a single header
+(`tw_policy.h`) written as pure C that compiles in both kernel and user space,
+so the rules are unit-tested on a development machine rather than only against
+a live kernel. This is not stylistic: the project's development machine cannot
+load a module, and a rule that cannot be tested is a rule that will be wrong on
+the host.
+
+Attribution answers four questions — whose code ran, which task, which login
+session, which namespaces — and records `unknown` where the kernel cannot
+answer. A kprobe's instruction pointer names the probed function, not its
+caller, so the export hook can say "a kernel write happened" and cannot say
+"this module called it" without a stack unwind; the record says that rather
+than guessing.
+
+The evidence layer is an in-memory ring buffer with a lost-event counter. The
+design deliberately does not export evidence over the network: it adds a
+failure mode and buys nothing the local buffer does not.
+
+#### 4.3 Signals and confirmation
+
+Three signal types are recorded, ranked by what they prove.
+
+*Content* is a 32-byte random marker planted in an order-0 page at load, so it
+is present in a physical image rather than only in a path-read image. If bytes
+crossing an export boundary contain the marker, those bytes are host memory.
+This is the only signal that confirms.
+
+*Boundary* records that an export primitive was entered by non-self kernel
+code. It is categorical — presence, not amount — but it is not proof of
+acquisition: ordinary kernel writes reach the same function.
+
+*Context* retains the earlier prototype's volume and breadth measures, demoted
+to grouping and ranking. They never confirm. At low prevalence a small
+false-positive rate produces mostly false alarms [17], and a volume threshold
+low enough to catch a small transfer also catches ordinary activity.
+
+The confirmation rule is therefore narrow: a record is a success if and only if
+content is present. Everything else is an attempt, and an unreadable scan is
+recorded as `unreadable`, never as `absent`.
+
+#### 4.4 Deception
+
+A deceptive response has to satisfy several constraints at once: the output
+must have the requested size, a valid header and format, a digest that matches
+its contents, plausible structure, variation between acquisitions, and no host
+secret. The digest constraint determines where the rewrite happens.
+
+LiME computes its `digest=` sidecar over the data it is about to write
+(**verify** this ordering in `src/disk.c` before submission; the argument
+depends on it). Rewriting the buffer at `__kernel_write()` therefore produces a
+file whose
+sidecar disagrees with its contents: the examiner sees proof of tampering
+before they see the image. Rewriting one layer earlier, at the page-copy
+primitive that fills the collector's bounce buffer, makes the collector hash
+the substituted bytes and emit a self-consistent image. The same reasoning
+applies to any collector that validates its own output.
+
+The content of the substitution is not zeros. Zeros are a fingerprint in
+themselves, and some collectors elide all-zero blocks [15], which can collapse
+a dump to an empty file. Uniform random bytes are a statistical fingerprint too.
+The design target is a small corpus of synthetic page classes — pointer-dense,
+string-dense, slab-like — selected per page and seeded per acquisition. The
+evaluation reports entropy, ASCII ratio and zero-page fraction against a real
+image rather than claiming indistinguishability.
+
+The response is gated on a confirmed classification, with detect-only as a
+first-class mode. A false positive at a kernel export primitive corrupts
+legitimate data on its way to disk; specificity is therefore a safety property,
+not only an accuracy metric.
+
+#### 4.5 Concealment
+
+Concealment is what makes the one-shot strategy work: an examiner who does not
+know the sensor exists does not try a second route. It is also all-or-none. The
+build either closes the ordinary vectors — module list, sysfs, logging, taint —
+or ships visible and says so; a half-hidden module is the cross-view signature
+described in §2.4.
+
+The design has a known conflict here: a concealed sensor that failed to arm a
+probe is indistinguishable from a clean host, which violates the requirement
+that missing monitoring be visible. The proposed resolution is an authenticated
+status channel, readable only by a caller who presents a secret established at
+load. If that is not built in time, the capability manifest goes to the log and
+concealment is reported as partial.
+
+---
+
+### References (working list — verify before submission)
+
+[1] J. Stüttgen and M. Cohen, "Anti-forensic resilient memory acquisition,"
+*Digital Investigation*, vol. 10, suppl., pp. S105–S115, 2013, doi:
+10.1016/j.diin.2013.06.012.
+
+[2] J. Stüttgen and M. Cohen, "Robust Linux memory acquisition with minimal
+target impact," *Digital Investigation*, vol. 11, suppl. 1, pp. S112–S119,
+2014, doi: 10.1016/j.diin.2014.03.014.
+
+[3] T. Pasquier *et al.*, "Practical whole-system provenance capture," in
+*Proc. ACM Symp. Cloud Computing (SoCC)*, 2017, pp. 405–418, doi:
+10.1145/3127479.3129249.
+
+[4] S. Vömel and J. Stüttgen, "An evaluation platform for forensic memory
+acquisition software," *Digital Investigation*, vol. 10, suppl., pp. S30–S40,
+2013, doi: 10.1016/j.diin.2013.06.004.
+
+[5] T. Latzo, R. Palutke, and F. Freiling, "A universal taxonomy and survey of
+forensic memory acquisition techniques," *Digital Investigation*, vol. 28,
+pp. 56–69, 2019, doi: 10.1016/j.diin.2019.01.001.
+
+[6] R. Nagy *et al.*, "Detecting hidden kernel modules in memory snapshots,"
+in *Proc. DFRWS US*, 2025. **resolve**: author list and pages.
+
+[7] D. Pohly, B. McLaughlin, P. McDaniel, and K. Butler, "Hi-Fi: Collecting
+high-fidelity whole-system provenance," in *Proc. ACSAC*, 2012, doi:
+10.1145/2420950.2420989. **resolve**: pages.
+
+[8] S. T. King and P. M. Chen, "Backtracking intrusions," *ACM Trans. Comput.
+Syst.*, vol. 23, no. 1, pp. 51–76, 2005, doi: 10.1145/1047915.1047918.
+
+[9] X. Chen *et al.*, "CLARION: Sound and clear provenance tracking for
+microservice deployments," in *Proc. USENIX Security*, 2021. **resolve**:
+title and pages.
+
+[10] LEMON: an eBPF-based volatile memory acquisition tool, in *Proc. DFRWS
+EU*, 2026. **resolve**: author list, volume and pages.
+
+[11] 504ensics Labs, "LiME — Linux Memory Extractor," source repository,
+`src/main.c`, `src/disk.c`, `src/tcp.c`. Accessed: Nov. 3, 2026. [Online].
+Available: https://github.com/504ensicsLabs/LiME
+
+[12] Aqua Security, "Kcore memory file read," Tracee signature TRC-1021.
+Accessed: Nov. 3, 2026. [Online]. Available:
+https://avd.aquasec.com/tracee/privilege-escalation/trc1021/
+
+[13] C. Gutierrez, E. H. Spafford, and S. Bagchi, "Deceptive memory systems,"
+Purdue CERIAS. **resolve**: venue, year and pages.
+
+[14] MAYAVI: a hardware deception engine. **resolve**: full citation.
+
+[15] Microsoft, "AVML — Acquire Volatile Memory for Linux," source repository.
+Accessed: Nov. 3, 2026. [Online]. Available:
+https://github.com/microsoft/avml
+
+[16] "SoK: Anti-forensics evolution," in *Proc. DFRWS US*, 2026. **resolve**:
+author list and pages.
+
+[17] S. Axelsson, "The base-rate fallacy and the difficulty of intrusion
+detection," *ACM Trans. Inf. Syst. Secur.*, vol. 3, no. 3, pp. 186–205, 2000,
+doi: 10.1145/357830.357849.

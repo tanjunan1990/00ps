@@ -8,6 +8,10 @@ This outline fixes the argument, the page budget and the evidence each claim
 needs **before** the evaluation runs, so the runs produce the tables rather than
 the tables being assembled from whatever the runs happened to show.
 
+**Draft prose for §§1–4 is in [REPORT-DRAFT.md](REPORT-DRAFT.md).** The outline
+remains the plan for what is still missing, and the place where the evidence
+each claim needs is recorded.
+
 ---
 
 ## Working title
