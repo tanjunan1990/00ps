@@ -724,13 +724,35 @@ err_read:
 /* ------------------------------------------------------------------ */
 /* §7, observation half -- the export boundary                         */
 /*                                                                     */
-/* __kernel_write is the inner function: kernel_write() calls it, so    */
-/* hooking the wrapper would be bypassable by calling the inner one     */
-/* directly.  LiME's write_vaddr_disk() reaches exactly this.           */
+/* The boundary is the function every kernel-space write-to-file        */
+/* funnels through and that userspace write(2) does NOT, so legitimate  */
+/* writes never trip it.  Which symbol that is depends on the kernel:   */
 /*                                                                     */
-/* kprobes resolve symbols through kallsyms, not the export table, so   */
-/* an unexported inner function is still hookable -- which is why this  */
-/* hook survives __kernel_write's narrowing to a module allowlist.      */
+/*   kernel_write()         the stable, documented API entry.  Present  */
+/*                          on every kernel in the matrix; this is what  */
+/*                          LiME's write_vaddr_disk() and every realistic */
+/*                          collector actually calls.  Preferred.        */
+/*   __kernel_write()       the pre-refactor inner function.  On <= ~6.x */
+/*                          kernel_write() called it; on 7.0 kernel_write */
+/*                          calls __kernel_write_iter() instead and this  */
+/*                          symbol goes dead on the file-export path.     */
+/*                          Kept as a fallback for kernels that still     */
+/*                          route through it.                            */
+/*                                                                     */
+/* Verified on 7.0.0-gcp with the kernel's own tracer: a kernel_write()  */
+/* export hits kernel_write (1) and __kernel_write (0), while 17         */
+/* concurrent userspace writes hit neither -- they take vfs_write.  So   */
+/* kernel_write is both the correct boundary and portable across the     */
+/* matrix, where probing __kernel_write alone silently no-ops on 7.0.    */
+/*                                                                     */
+/* We arm the first candidate that registers (kernel_write wins on every */
+/* current kernel), so the boundary is a single hook with no nesting.    */
+/* Both candidates share the x86-64 signature (file, buf, count, pos) =  */
+/* (rdi, rsi, rdx, rcx), so the handler reads rsi/rdx either way.        */
+/*                                                                     */
+/* kprobes resolve symbols through kallsyms, not the export table, so    */
+/* an unexported inner function is still hookable -- which is why this   */
+/* hook survives __kernel_write's narrowing to a module allowlist.       */
 /*                                                                     */
 /* Detect-only in P1: this hook records and never rewrites.  The entry  */
 /* rewrite is P2.                                                       */
@@ -756,6 +778,10 @@ static DEFINE_PER_CPU(struct tw_canary_state, tw_canary_st);
 static DEFINE_PER_CPU(int, tw_in_export_hook);
 
 static bool tw_kwrite_armed;
+/* Which symbol the export boundary actually armed on (see tw_arm_export_hook).
+ * Used as the record label and in the capability manifest, so both report the
+ * mechanism that is really in place rather than a hard-coded guess. */
+static const char *tw_export_sym = "kernel_write";
 
 /* ssize_t __kernel_write(struct file *file, const void *buf, size_t count,
  *                        loff_t *pos)  -- rdi, rsi, rdx, rcx on x86_64. */
@@ -813,7 +839,7 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	 * pr_warn_ratelimited bounds the volume, and the kernel prints its own
 	 * "N callbacks suppressed" line, which is §13's record of a dropped
 	 * event. */
-	tw_record("__kernel_write", &a, &s, &d);
+	tw_record(tw_export_sym, &a, &s, &d);
 
 	this_cpu_write(tw_in_export_hook, 0);
 
@@ -822,9 +848,34 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 }
 
 static struct kprobe tw_kp_kernel_write = {
-	.symbol_name = "__kernel_write",
 	.pre_handler = tw_pre_kernel_write,
 };
+
+/* Arm the export boundary on the first candidate that registers, preferring
+ * the stable wrapper.  Returns 0 and records the armed symbol on success, or
+ * the last register_kprobe() errno on failure.  See the block comment above
+ * tw_pre_kernel_write for why kernel_write is preferred over __kernel_write. */
+static int tw_arm_export_hook(void)
+{
+	static const char * const candidates[] = {
+		"kernel_write",		/* all kernels; the API collectors call */
+		"__kernel_write",	/* pre-refactor inner fn; dead on 7.0   */
+	};
+	int i, ret = -ENOENT;
+
+	for (i = 0; i < ARRAY_SIZE(candidates); i++) {
+		tw_kp_kernel_write.symbol_name = candidates[i];
+		ret = register_kprobe(&tw_kp_kernel_write);
+		if (!ret) {
+			tw_export_sym = candidates[i];
+			tw_kwrite_armed = true;
+			pr_info("tripwire: export boundary armed on %s\n",
+				candidates[i]);
+			return 0;
+		}
+	}
+	return ret;
+}
 
 /* ------------------------------------------------------------------ */
 /* Detection supplement: log module loads by name (LiME enters here)   */
@@ -937,19 +988,18 @@ static int __init tw_init(void)
 	 * §4 rule 2 has it report its own failure, and the manifest below
 	 * makes the degradation visible -- a concealed sensor that failed to
 	 * arm is otherwise indistinguishable from a clean host (§13). */
-	ret = register_kprobe(&tw_kp_kernel_write);
+	ret = tw_arm_export_hook();
 	if (ret) {
-		/* Task 2 ruling: -ENOENT says the symbol is absent from
+		/* Task 2 ruling: -ENOENT says no candidate symbol is in
 		 * kallsyms, which is a different fact from any other failure,
 		 * and the two must not be collapsed into one message. */
 		if (ret == -ENOENT)
-			pr_warn("tripwire: __kernel_write not in kallsyms -- "
+			pr_warn("tripwire: no export-boundary symbol in kallsyms "
+				"(tried kernel_write, __kernel_write) -- "
 				"export-boundary detection DISABLED\n");
 		else
-			pr_warn("tripwire: __kernel_write unprobeable (%d) -- "
+			pr_warn("tripwire: export boundary unprobeable (%d) -- "
 				"export-boundary detection DISABLED\n", ret);
-	} else {
-		tw_kwrite_armed = true;
 	}
 
 	ret = register_kprobe(&tw_kp_module);
@@ -977,9 +1027,14 @@ static int __init tw_init(void)
 	/* Capability manifest (Task 2 ruling).  A concealed sensor that failed
 	 * to arm looks exactly like a clean host, so what P1 armed is printed
 	 * rather than left to be inferred. */
-	pr_info("tripwire: capability manifest -- export boundary (optional, "
-		"the only confirming signal in P1): %s\n",
-		tw_kwrite_armed ? "ARMED (__kernel_write)" : "NOT ARMED");
+	if (tw_kwrite_armed)
+		pr_info("tripwire: capability manifest -- export boundary "
+			"(optional, the only confirming signal in P1): "
+			"ARMED (%s)\n", tw_export_sym);
+	else
+		pr_info("tripwire: capability manifest -- export boundary "
+			"(optional, the only confirming signal in P1): "
+			"NOT ARMED\n");
 
 	pr_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");

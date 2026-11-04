@@ -120,7 +120,11 @@ if [ -z "$CANARY" ]; then
 	skip "C1: no canary address"
 else
 	sudo insmod "$ROOT/tools/tw_fixture.ko" mode=0 ptr="0x$CANARY" len=4096 delay_s=0
-	expect_count 1 "__kernel_write \[success\] confirmed=1" \
+	# confirmed=1 and content=present are produced ONLY by the canary match at
+	# the export boundary; the open hook's context records are confirmed=0
+	# content=absent, so these patterns isolate the export without being
+	# inflated by background /proc opens from systemd-journal and sudo.
+	expect_count 1 "confirmed=1" \
 		"a module exporting host memory is confirmed, at the export hook"
 	expect_count 1 "content=present" "the content signal fired"
 	# The known limit, asserted rather than hoped past: Q1 names the code that
@@ -128,7 +132,9 @@ else
 	# module needs a stack unwind that P1 does not do (§5 records this as a
 	# limit, not a guess). Asserting module:tw_fixture here would be asserting
 	# a capability the sensor does not have.
-	expect_count 1 "owner=vmlinux" \
+	# Scope to the export record (boundary=1): every open-hook context record
+	# is also owner=vmlinux, so an unscoped count matches background opens.
+	expect_count 1 "boundary=1.*owner=vmlinux" \
 		"attribution names the code that ran (the caller is not recoverable from regs->ip)"
 	sudo rmmod tw_fixture
 fi
@@ -142,8 +148,11 @@ else
 	sudo insmod "$ROOT/tools/tw_fixture.ko" mode=0 ptr="0x$CANARY" len=4096 delay_s=5
 	sleep 8
 	expect_count 1 "confirmed=1" "delayed capture is confirmed"
-	expect_count 1 "task=kthread" "the worker is recorded, not blamed"
-	expect_count 1 "auid=unset" "an unset auid is unknown, not zero"
+	# task=kthread and auid=unset are asserted on the export record only
+	# (boundary=1): background systemd-journal opens are also auid=unset, and
+	# scoping keeps the assertion about the delayed export, not the host.
+	expect_count 1 "boundary=1.*task=kthread" "the worker is recorded, not blamed"
+	expect_count 1 "boundary=1.*auid=unset" "an unset auid is unknown, not zero"
 	expect_absent   "task=user:.*kworker" "kworker is never presented as the actor"
 	sudo rmmod tw_fixture
 fi
@@ -152,8 +161,11 @@ fi
 say "C3  negative — an export of non-memory through the same primitive"
 case_begin
 sudo insmod "$ROOT/tools/tw_fixture.ko" mode=1 len=65536 delay_s=0
-expect_count 1 "kind=attempt" "the boundary is recorded as an attempt"
-expect_count 1 "content=absent" "and is positively recorded as content-free"
+# boundary=1 marks the export primitive being entered, and only the export hook
+# sets it -- so it counts this one non-memory export, not the open-hook records
+# (boundary=0) that ordinary /proc activity produces in the same window.
+expect_count 1 "boundary=1" "the boundary is recorded as an attempt"
+expect_count 1 "content=absent.*boundary=1" "and is positively recorded as content-free"
 expect_absent  "confirmed=1" "an export of non-memory is never confirmed"
 sudo rmmod tw_fixture
 
@@ -179,7 +191,12 @@ if [ ! -e /proc/kcore ]; then
 else
 	head -c 1000000 /proc/kcore > /dev/null 2>&1
 	expect_absent "confirmed=1" "a userspace /proc/kcore read is not a kernel export"
-	expect_count  1 "owner=vmlinux" "attributed to the syscall path, as it should be"
+	# The record carries no path, so a kcore open cannot be isolated from the
+	# background /proc opens that are also owner=vmlinux. The property that is
+	# both true and testable is that a userspace read never crosses the kernel
+	# export boundary -- that is what separates acquisition-by-syscall from
+	# acquisition-by-kernel-module, which is the whole point of this case.
+	expect_absent "boundary=1" "a userspace read never reaches the kernel export boundary"
 fi
 
 # ---------------------------------------------------------------- C6
@@ -226,7 +243,7 @@ sudo rmmod tripwire_lkm 2>/dev/null
 case_begin
 load_sensor || bad "sensor reload"
 expect_count 1 "capability manifest" "the manifest is printed at load"
-expect_count 1 "ARMED (__kernel_write)" \
+expect_count 1 "ARMED (kernel_write)" \
 	"the export boundary reports as armed, which is the claim the rest of this file tests"
 expect_absent "confirmed=1" "loading the sensor is not itself an acquisition"
 sudo rmmod tripwire_lkm
