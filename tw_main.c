@@ -59,6 +59,7 @@
 #include <linux/sched.h>
 #include <linux/fcntl.h>
 #include <linux/uaccess.h>
+#include <linux/uio.h>
 #include <linux/spinlock.h>
 #include <linux/jiffies.h>
 #include <linux/ratelimit.h>
@@ -694,6 +695,147 @@ static struct kretprobe tw_krp_pread64 = {
 	.maxactive = 64,
 };
 
+/* ---- readv / preadv / preadv2 ----------------------------------------
+ *
+ * The v0.5 tree's finding, ported: a collector that reads a channel through
+ * iovecs never touches the contiguous-buffer path above, so without these the
+ * path response is bypassed by one syscall choice.  The keep_bytes window is
+ * applied to the byte stream, not per iovec: a marker or header that spans two
+ * iovecs must still be kept or junked as one stream.
+ */
+static bool tw_readv_armed, tw_preadv_armed, tw_preadv2_armed;
+
+struct iov_ctx {
+	const struct iovec __user *iov;
+	int iovcnt;
+	pid_t tgid;
+	int fd;
+	s64 off;
+};
+
+static void junkify_iov(const struct iovec __user *iovp, int iovcnt,
+			u64 start, long n)
+{
+	struct iovec iov[8];
+	long left = n;
+	u64 real_left = 0;
+
+	if (start < keep_bytes)
+		real_left = min_t(u64, (u64)n, keep_bytes - start);
+
+	while (left > 0 && iovcnt > 0) {
+		int c = min(iovcnt, (int)ARRAY_SIZE(iov));
+		int i;
+
+		if (copy_from_user_nofault(iov, iovp, c * sizeof(iov[0])))
+			break;
+		for (i = 0; i < c && left > 0; i++) {
+			long len = min_t(long, (long)iov[i].iov_len, left);
+			long real = min_t(long, len, (long)real_left);
+
+			if (len > real)
+				junkify((u8 __user *)iov[i].iov_base + real,
+					len - real);
+			real_left -= real;
+			left -= len;
+		}
+		iovp += c;
+		iovcnt -= c;
+	}
+}
+
+static int tw_iov_entry_common(struct kretprobe_instance *ri,
+			       struct pt_regs *regs, s64 off)
+{
+	struct iov_ctx *ctx = (struct iov_ctx *)ri->data;
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	pid_t tgid = task_tgid_nr(current);
+	int fd = (int)sregs->di;
+
+	if (!poison_has_fd(tgid, fd))
+		return 1;
+	ctx->iov = (const struct iovec __user *)sregs->si;
+	ctx->iovcnt = (int)sregs->dx;
+	ctx->tgid = tgid;
+	ctx->fd = fd;
+	ctx->off = off;
+	return 0;
+}
+
+static int tw_readv_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	return tw_iov_entry_common(ri, regs, -1);
+}
+
+static int tw_preadv_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+
+	return tw_iov_entry_common(ri, regs, (s64)sregs->r10);
+}
+
+static int tw_preadv2_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	u32 lo = (u32)sregs->r10, hi = (u32)sregs->r8;
+	s64 off;
+
+	/* preadv2 splits the offset across r10 (low) and r8 (high); a position
+	 * of -1 means "use the file cursor".  glibc has passed the low and high
+	 * halves differently across versions, so both encodings of -1 are
+	 * treated as the cursor: all-ones 64-bit, and low-only all-ones with a
+	 * zero high half.  The ABI detail is verified by the C10 host case. */
+	if ((lo == 0xffffffffU && (hi == 0xffffffffU || hi == 0)) ||
+	    ((s64)(((u64)hi << 32) | lo)) == -1)
+		off = -1;
+	else
+		off = (s64)(((u64)hi << 32) | lo);
+	return tw_iov_entry_common(ri, regs, off);
+}
+
+static int tw_iov_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct iov_ctx *ctx = (struct iov_ctx *)ri->data;
+	long n = regs_return_value(regs);
+
+	if (n > 0) {
+		u64 start;
+
+		if (ctx->off >= 0) {
+			start = (u64)ctx->off;
+			poison_bump(ctx->tgid, ctx->fd, (u64)n);
+		} else {
+			start = poison_bump(ctx->tgid, ctx->fd, (u64)n);
+		}
+		junkify_iov(ctx->iov, ctx->iovcnt, start, n);
+	}
+	return 0;
+}
+
+static struct kretprobe tw_krp_readv = {
+	.kp.symbol_name = "__x64_sys_readv",
+	.entry_handler = tw_readv_entry,
+	.handler = tw_iov_ret,
+	.data_size = sizeof(struct iov_ctx),
+	.maxactive = 64,
+};
+
+static struct kretprobe tw_krp_preadv = {
+	.kp.symbol_name = "__x64_sys_preadv",
+	.entry_handler = tw_preadv_entry,
+	.handler = tw_iov_ret,
+	.data_size = sizeof(struct iov_ctx),
+	.maxactive = 64,
+};
+
+static struct kretprobe tw_krp_preadv2 = {
+	.kp.symbol_name = "__x64_sys_preadv2",
+	.entry_handler = tw_preadv2_entry,
+	.handler = tw_iov_ret,
+	.data_size = sizeof(struct iov_ctx),
+	.maxactive = 64,
+};
+
 /* close() ENTRY: drop the poison binding.  (Implicit close at exit is not
  * tracked; stale entries are overwritten on hash collision.) */
 static int tw_pre_close(struct kprobe *p, struct pt_regs *regs)
@@ -727,6 +869,22 @@ static int tw_arm_poison(void)
 	ret = register_kretprobe(&tw_krp_pread64);
 	if (ret)
 		goto err_pread;
+
+	/* Extended read family: optional, each reported.  A missing symbol
+	 * narrows coverage; it must not take the whole poison engine down. */
+	if (!register_kretprobe(&tw_krp_readv))
+		tw_readv_armed = true;
+	else
+		pr_warn("tripwire: readv unprobeable -- readv reads are NOT covered\n");
+	if (!register_kretprobe(&tw_krp_preadv))
+		tw_preadv_armed = true;
+	else
+		pr_warn("tripwire: preadv unprobeable -- preadv reads are NOT covered\n");
+	if (!register_kretprobe(&tw_krp_preadv2))
+		tw_preadv2_armed = true;
+	else
+		pr_warn("tripwire: preadv2 unprobeable -- preadv2 reads are NOT covered\n");
+
 	ret = register_kprobe(&tw_kp_close);
 	if (ret)
 		goto err_close;
@@ -1140,6 +1298,10 @@ static int __init tw_init(void)
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
+	pr_info("tripwire: read family: read pread64%s%s%s\n",
+		tw_readv_armed ? " readv" : "",
+		tw_preadv_armed ? " preadv" : "",
+		tw_preadv2_armed ? " preadv2" : "");
 	pr_info("tripwire: export response: %s\n",
 		deceive ? "DECEIVE (confirmed actor, random bytes)"
 			: "DETECT ONLY (deceive=0)");
@@ -1157,6 +1319,12 @@ static void __exit tw_exit(void)
 	if (tw_kwrite_armed)
 		unregister_kprobe(&tw_kp_kernel_write);
 	if (tw_poison_armed) {
+		if (tw_preadv2_armed)
+			unregister_kretprobe(&tw_krp_preadv2);
+		if (tw_preadv_armed)
+			unregister_kretprobe(&tw_krp_preadv);
+		if (tw_readv_armed)
+			unregister_kretprobe(&tw_krp_readv);
 		unregister_kprobe(&tw_kp_close);
 		unregister_kretprobe(&tw_krp_pread64);
 		unregister_kretprobe(&tw_krp_read);

@@ -320,6 +320,65 @@ fi
 
 rm -f "$REAL" "$POIS" 2>/dev/null
 
+# ---------------------------------------------------------------- C10
+say "C10 readv/preadv — the path response follows iovecs, not just read(2)"
+# Two modes, because the window is applied differently. preadv carries an
+# explicit offset, so a read at 1 MiB is past the 64 KiB window immediately.
+# Sequential readv has no offset, so the first 64 KiB is kept and the second
+# call must be junk -- two runs differ only in that tail if the hook works.
+# The control is preadv with the window raised, compared against dd at the
+# same offset: readv and read(2) must agree when nothing is rewritten.
+READER=/var/tmp/tw_readv
+if cc -O2 -o "$READER" "$ROOT/tests/host/tw_readv.c" 2>/dev/null && [ -x "$READER" ]; then
+	KB=/sys/module/tripwire_lkm/parameters/keep_bytes
+	OFFSET=1048576
+
+	echo 100000000 | sudo tee "$KB" >/dev/null
+	sudo "$READER" /var/tmp/rv-control "$OFFSET" || bad "control preadv failed"
+	sudo dd if=/proc/kcore of=/var/tmp/rv-dd bs=4096 skip=256 count=2 status=none 2>/dev/null
+	if cmp -s /var/tmp/rv-control /var/tmp/rv-dd; then
+		ok "pass-through preadv returns the same bytes as read(2)"
+	else
+		bad "pass-through preadv disagrees with read(2) at the same offset"
+	fi
+
+	echo 65536 | sudo tee "$KB" >/dev/null
+
+	sudo "$READER" /var/tmp/rv-1 "$OFFSET" || bad "poisoned preadv run 1 failed"
+	sudo "$READER" /var/tmp/rv-2 "$OFFSET" || bad "poisoned preadv run 2 failed"
+	if [ "$(stat -c %s /var/tmp/rv-1 2>/dev/null)" = 8192 ] &&
+	   [ "$(stat -c %s /var/tmp/rv-2 2>/dev/null)" = 8192 ]; then
+		ok "poisoned preadv keeps the requested size"
+	else
+		bad "poisoned preadv output missing or wrong size"
+	fi
+	if cmp -s /var/tmp/rv-1 /var/tmp/rv-2; then
+		bad "two poisoned preadv runs returned identical bytes"
+	else
+		ok "two poisoned preadv runs differ, so the iovecs were rewritten"
+	fi
+
+	sudo "$READER" /var/tmp/rv-s1 -1 || bad "sequential readv run 1 failed"
+	sudo "$READER" /var/tmp/rv-s2 -1 || bad "sequential readv run 2 failed"
+	if [ "$(stat -c %s /var/tmp/rv-s1 2>/dev/null)" = 131072 ] &&
+	   [ "$(stat -c %s /var/tmp/rv-s2 2>/dev/null)" = 131072 ]; then
+		ok "sequential readv keeps the requested size"
+	else
+		bad "sequential readv output missing or wrong size"
+	fi
+	if cmp -s /var/tmp/rv-s1 /var/tmp/rv-s2; then
+		bad "two sequential readv runs identical -- the post-window call was not rewritten"
+	else
+		ok "sequential readv differs across runs, so the second call was rewritten"
+	fi
+
+	expect_count 1 "read family: read pread64 readv" "the read family reports readv armed"
+
+	sudo rm -f /var/tmp/rv-control /var/tmp/rv-dd /var/tmp/rv-1 /var/tmp/rv-2 /var/tmp/rv-s1 /var/tmp/rv-s2
+else
+	skip "C10: could not build the readv reader"
+fi
+
 # ----------------------------------------------------------------
 cleanup
 say "summary  kernel $(uname -r)"
