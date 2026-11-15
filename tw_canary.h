@@ -23,8 +23,17 @@
 
 #include "tw_policy.h"
 
+/* One page is a single lottery ticket in physical-memory order.  A collector
+ * walks frames in address order, so whether it meets the marker before or after
+ * a given secret is a placement accident.  Measured 2026-11-15: with one page,
+ * 2 of 3 LiME runs leaked 1-2 copies of a secret whose pages happened to sit
+ * earlier.  Sixty-four pages make the first hit arrive much earlier; the cost
+ * is 256 KiB held for the module's lifetime. */
+#define TW_CANARY_PAGES 64
+
 struct tw_canary {
-	void  *page;   /* the marker's own page; held for the module's lifetime */
+	void  *pages[TW_CANARY_PAGES]; /* held for the module's lifetime */
+	int    npages;
 	size_t len;
 	u8     magic[TW_CANARY_LEN];
 };

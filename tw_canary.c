@@ -20,30 +20,44 @@
 int tw_canary_init(struct tw_canary *c)
 {
 	c->len = PAGE_SIZE;
-	c->page = (void *)__get_free_page(GFP_KERNEL);
-	if (!c->page)
-		return -ENOMEM;
+	c->npages = 0;
 
 	/* Random per load. A fixed magic would be a known string in every
 	 * image, and the property being tested is "this host's RAM", not
 	 * "some build of this module". */
 	get_random_bytes(c->magic, TW_CANARY_LEN);
-	memcpy(c->page, c->magic, TW_CANARY_LEN);
 
-	/* The address is printed for the test fixture to read (Task 7). It is
-	 * concealment-relevant and P4 (§9) removes this line. P1 is not
+	while (c->npages < TW_CANARY_PAGES) {
+		void *p = (void *)__get_free_page(GFP_KERNEL);
+
+		if (!p)
+			break;
+		memcpy(p, c->magic, TW_CANARY_LEN);
+		c->pages[c->npages++] = p;
+	}
+	if (!c->npages)
+		return -ENOMEM;
+
+	/* The first address is printed for the test fixture to read (Task 7).
+	 * It is concealment-relevant and P4 (§9) removes this line. P1 is not
 	 * concealed, and a canary whose location the *test* cannot learn is a
 	 * canary that cannot be tested. */
-	pr_info("tripwire: canary planted at %px len %zu\n", c->page, c->len);
+	pr_info("tripwire: canary planted at %px len %zu pages %d\n",
+		c->pages[0], c->len, c->npages);
 	return 0;
 }
 
 void tw_canary_exit(struct tw_canary *c)
 {
-	if (c->page) {
-		free_page((unsigned long)c->page);
-		c->page = NULL;
+	int i;
+
+	for (i = 0; i < c->npages; i++) {
+		if (c->pages[i]) {
+			free_page((unsigned long)c->pages[i]);
+			c->pages[i] = NULL;
+		}
 	}
+	c->npages = 0;
 }
 
 enum tw_content tw_canary_match(const struct tw_canary *c,

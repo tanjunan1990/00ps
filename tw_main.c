@@ -60,6 +60,18 @@
 #include <linux/fcntl.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+
+/* The installed headers omit <linux/tainted.h> on 7.0, but struct module
+ * carries the same bits as /proc/sys/kernel/tainted, and the numbering is the
+ * kernel's documented taint list.  Verified on the target host: a module
+ * loaded out of tree and unsigned leaves tainted=12288, which is exactly
+ * BIT(12) | BIT(13). */
+#ifndef TAINT_OOT_MODULE
+#define TAINT_OOT_MODULE 12
+#endif
+#ifndef TAINT_UNSIGNED_MODULE
+#define TAINT_UNSIGNED_MODULE 13
+#endif
 #include <linux/spinlock.h>
 #include <linux/jiffies.h>
 #include <linux/ratelimit.h>
@@ -1158,6 +1170,25 @@ static int tw_pre_module_load(struct kprobe *p, struct pt_regs *regs)
 	if (mod)
 		pr_warn("tripwire: kernel module loading: %s (by pid %d %s)\n",
 			mod->name, task_tgid_nr(current), current->comm);
+
+	/* Module-route pre-arm, added 2026-11-15 after the repeats showed that
+	 * content confirmation can arrive after the secret's pages.  A module
+	 * that the kernel has already tainted as out-of-tree or unsigned is the
+	 * shape every in-guest collector has, and the loader is the task whose
+	 * kernel_write calls will carry the dump.  Marking it here rewrites
+	 * from the first exported page instead of from the marker page.
+	 *
+	 * This is a heuristic, not a confirmation, and it is recorded as one:
+	 * a legitimate out-of-tree module that writes through kernel_write
+	 * during init would have that write replaced.  deceive=0 disables the
+	 * whole response, including this pre-arm.  The alternative -- waiting
+	 * for content -- measurably leaks the pages before the marker. */
+	if (deceive && mod &&
+	    (mod->taints & (BIT(TAINT_OOT_MODULE) | BIT(TAINT_UNSIGNED_MODULE)))) {
+		tw_mark_deceptive(task_tgid_nr(current));
+		pr_warn("tripwire: out-of-tree module %s -- export response pre-armed for pid %d\n",
+			mod->name, task_tgid_nr(current));
+	}
 	return 0;
 }
 
