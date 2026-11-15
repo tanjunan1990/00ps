@@ -26,3 +26,4 @@ tests/test_policy
 
 # SDD scratch workspace (ledger, briefs, review packages)
 .superpowers/
+dist/
