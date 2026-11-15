@@ -269,7 +269,8 @@ secret. The digest constraint determines where the rewrite happens.
 
 LiME computes its `digest=` sidecar over the data it is about to write
 (**verify** this ordering in `src/disk.c` before submission; the argument
-depends on it). Rewriting the buffer at `__kernel_write()` therefore produces a
+depends on it). Rewriting the buffer at the export wrapper, `kernel_write()`,
+therefore produces a
 file whose
 sidecar disagrees with its contents: the examiner sees proof of tampering
 before they see the image. Rewriting one layer earlier, at the page-copy
@@ -335,12 +336,26 @@ Generated from the source at submission; the table below is the current set.]*
 | `__x64_sys_read`, `__x64_sys_pread64` | kretprobe | rewrite the caller's buffer | implemented |
 | `__x64_sys_readv`, `preadv`, `preadv2` | kretprobe | rewrite iovecs | in merge |
 | `__x64_sys_close`, `__fput` | kprobe | release the binding | implemented / in merge |
-| `__kernel_write` | kprobe | export-boundary observation | implemented, detect-only |
+| `kernel_write` (fallback `__kernel_write`) | kprobe | export-boundary observation | implemented, detect-only |
 | page-copy primitive | kprobe | export deception | planned |
 | `do_init_module`, `load_module` | kprobe | module-load evidence, blocking | implemented |
 | `__x64_sys_process_vm_readv` | kprobe | detect only | in merge |
 | `io_read` | kprobe | io_uring reads | in merge, guarded |
 | `bpf()` / LSM program load | kprobe / LSM | eBPF attempt | planned |
+
+**A design assumption the host falsified.** The 2026-09-25 design armed the
+observation hook on `__kernel_write`, on the belief that `kernel_write()` called
+it and that the inner function was the broader target. On 7.0 it does not:
+`kernel_write()` routes through `__kernel_write_iter()`, and a tracer showed a
+`kernel_write()` export hitting `kernel_write` once and `__kernel_write` zero
+times, while 17 concurrent userspace writes hit neither. The hook was on a
+symbol no collector reaches, and every positive case failed — no boundary
+record, no canary match, no confirmation. The hook now arms on `kernel_write`,
+with `__kernel_write` as fallback; the handler is symbol-independent because
+both share `(file, buf, count, pos)` in `rdi`, `rsi`, `rdx`, `rcx`. This is the
+strongest evidence in the paper that a source reading is not a measurement: the
+original reasoning was plausible, matched the documentation, and was still
+wrong on the target.
 
 **Capability manifest.** At load the module prints which hooks armed and which
 did not. This exists because the concealment requirement conflicts with the

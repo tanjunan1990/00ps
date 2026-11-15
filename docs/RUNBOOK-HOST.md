@@ -122,7 +122,7 @@ Expected in dmesg:
 ```
 tripwire: canary planted at <addr> len 4096
 tripwire: open hook armed on do_sys_openat2
-tripwire: capability manifest -- export boundary (optional, ...): ARMED (__kernel_write)
+tripwire: capability manifest -- export boundary (optional, ...): ARMED (kernel_write)
 tripwire: loaded (...)
 ```
 
@@ -145,7 +145,7 @@ rate-limit interval; without that, one case's records suppress the next case's
 and the matrix reads as "no record" instead of "no room to print".
 
 Expect `owner=vmlinux` in C1/C2. A kprobe's `regs->ip` is the probed
-instruction inside `__kernel_write`, not the caller, so the calling module is
+instruction inside `kernel_write`, not the caller, so the calling module is
 not recoverable without a stack unwind. The task field distinguishes `insmod`
 from `kworker`, which is what the cases assert.
 

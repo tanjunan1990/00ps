@@ -140,7 +140,7 @@ can fire, for the reason given.
 | Class | Route | Observed by | Response | Status |
 |---|---|---|---|---|
 | RAM | open + read of `/proc/kcore`, `/dev/mem`, `/dev/crash`, `/proc/<pid>/mem` | open/read hooks | deceive | delivered |
-| RAM | module reads pages, writes a file | canary + `__kernel_write` | detect | delivered |
+| RAM | module reads pages, writes a file | canary + `kernel_write` | detect | delivered |
 | RAM | same, with deception before the collector's digest | page-copy primitive | deceive | planned (P3) |
 | RAM | module to network (`kernel_sendmsg`) | export hook | detect | planned (P3, detect only) |
 | RAM | eBPF (LEMON) | `bpf()` program load + map creation | detect attempt | planned (stretch) |
@@ -192,7 +192,7 @@ printed at load. A blind sensor must never read as a clean host.
 | open (`do_sys_openat2` / fallback) | kprobe | classify and bind |
 | `__x64_sys_read`, `pread64`, `readv`, `preadv` | kprobe | deceive bytes on a bound fd |
 | `__x64_sys_close` / `__fput` | kprobe | release the binding at last reference |
-| `__kernel_write` | kprobe | export boundary, detect |
+| `kernel_write` (fallback `__kernel_write`) | kprobe | export boundary, detect |
 | page-copy primitive (`copy_mc_to_kernel` / `copy_page`) | kprobe | export deception, planned |
 | `do_init_module`, `load_module` | kprobe | module-load evidence |
 | `process_vm_readv` | kprobe | detect |
@@ -230,7 +230,7 @@ only signal that *confirms*; the export boundary alone records an attempt.
   This is what the current tree does for `read`/`pread64`.
 - **Kernel export** (a module copying pages then writing them): at the
   **page-copy primitive**, after the copy into the collector's bounce buffer
-  and **before** the collector computes its digest. Not at `__kernel_write`.
+  and **before** the collector computes its digest. Not at `kernel_write`.
   The reason is §7.1's digest row: LiME's `digest=` sidecar is computed over
   the data it is about to write, so rewriting at the write wrapper produces a
   file whose digest disagrees with its contents — a tampering tell. Rewriting
@@ -238,6 +238,20 @@ only signal that *confirms*; the export boundary alone records an attempt.
   self-consistent image. *(Verify the exact ordering in LiME's `src/main.c`
   and `src/disk.c` before implementing; this is an inference from its output
   path, not a measured fact.)*
+
+  **Correction, 2026-11-04, from the target kernel.** The observation hook was
+  armed on `__kernel_write` on the belief that `kernel_write()` called it. On
+  7.0 it does not: `kernel_write()` routes through `__kernel_write_iter()`, and
+  function tracing showed a `kernel_write()` export hitting `kernel_write` once
+  and `__kernel_write` zero times, while userspace writes hit neither. The hook
+  sat on a symbol no collector reaches, and every positive case failed. It now
+  arms on a candidate list, `kernel_write` first and `__kernel_write` as
+  fallback, and the manifest prints which one armed. The deception target is
+  unchanged — the page-copy primitive — because the digest ordering argument
+  still requires rewriting before the collector hashes. A caller that invokes
+  `__kernel_write` directly is not observed while the hook is on
+  `kernel_write`; no such caller is in the evaluation set, and this is recorded
+  as a gap rather than claimed covered.
 - **Never at the source page.** Real RAM is not modified. The rewrite happens
   to a copy, on its way out.
 

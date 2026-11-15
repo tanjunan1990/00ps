@@ -1,0 +1,4 @@
+git archive --format=tar HEAD | ssh -i ~/Downloads/canwepassdfi chomkleoo@136.85.111.34 'rm -rf ~/tw && mkdir -p ~/tw && tar -x -C ~/tw'
+ssh -i ~/Downloads/canwepassdfi chomkleoo@136.85.111.34 'cd ~/tw && make -j4 && make -C tools -j4 && make test'
+ssh -i ~/Downloads/canwepassdfi chomkleoo@136.85.111.34 'cd ~/tw && sudo bash tests/host/run.sh > ~/matrix.log 2>&1; echo EXIT=$?'
+scp -i ~/Downloads/canwepassdfi chomkleoo@136.85.111.34:~/matrix.log .

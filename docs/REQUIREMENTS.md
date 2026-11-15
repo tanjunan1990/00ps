@@ -72,7 +72,8 @@ the policy, attribution and canary layers. As of the P1 commits it:
 
 - classifies every open through the policy layer (`tw_policy.h`) and poisons
   reads on the four path-based memory channels;
-- carries a kprobe on `__kernel_write` that records the export boundary, and a
+- carries a kprobe on `kernel_write` (falling back to `__kernel_write`) that
+  records the export boundary, and a
   canary that can confirm content when the marker is inside the bytes written;
 - attributes code owner through `sprint_symbol()` and records the four
   attribution questions, with `unknown` where the kernel cannot answer.

@@ -31,4 +31,9 @@ to deception routes; for detect-only routes it is `—`.
 
 | Date | Kernel | Host | Commit | Operator |
 |---|---|---|---|---|
-| | | | | |
+| 2026-11-15 | 7.0.0-1014-gcp | Ubuntu 26.04.1, GCP, 4 vCPU | 75397c0 | lead |
+
+The 2026-11-15 entry is the **P1 case matrix** (C1–C8, 21 assertions), not the
+evaluation matrix: it verifies detection and attribution, not containment. It
+passed 21/21 with 39/39 unit tests. See
+`2026-11-15-7.0.0-1014-gcp/result.md`.

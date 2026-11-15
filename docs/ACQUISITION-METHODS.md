@@ -243,7 +243,7 @@ The best-covered phase, and the one the project already builds on.
 
 | Export route | Observation point | In P1? |
 |---|---|---|
-| File, kernel-initiated (LiME disk) | `__kernel_write` kprobe | **Yes** |
+| File, kernel-initiated (LiME disk) | `kernel_write` kprobe (7.0: `__kernel_write` is not on the path) | **Yes** |
 | Network, kernel-initiated (LiME tcp) | `kernel_sendmsg` | No — P2 |
 | eBPF map / ring buffer (LEMON) | `bpf_map_update_elem`, `bpf_ringbuf_reserve`/`_submit` | No — P3 |
 | Userspace file write (LEMON's final step) | `sys_enter_write`/`sys_exit_write` tracepoints | No |
@@ -301,7 +301,7 @@ Three states, and the middle one is the honest one:
 | 5 Frames | plain load / inlined copy | **unobservable** |
 | 5 Frames | LEMON `bpf_probe_read_kernel` per 2 MiB | planned P3 |
 | 5 Frames | `mmap` + `memcpy` | unobservable at frame level |
-| 6 Export | kernel-initiated file write | **observed** (P1 `__kernel_write`) |
+| 6 Export | kernel-initiated file write | **observed** (P1 `kernel_write`) |
 | 6 Export | kernel-initiated network | planned P2 |
 | 6 Export | eBPF map / ringbuf | planned P3 |
 | 6 Export | userspace `write`/`send` after a map drain | unobserved — and unlinkable to the acquisition without provenance |

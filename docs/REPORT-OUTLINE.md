@@ -135,7 +135,7 @@ evidence for a bounded claim instead of an overclaim waiting to be caught.
 - **Attribution** (Fig. 2 optional): four questions, `sprint_symbol` as the only
   exported resolver on the target, unknown recorded as unknown.
 - **Deception:** the digest-ordering argument is the technical centrepiece.
-  Explain that rewriting at `__kernel_write` leaves the collector's sidecar hash
+  Explain that rewriting at the export wrapper (`kernel_write`) leaves the collector's sidecar hash
   computed over real bytes, so the file proves tampering; rewriting one layer
   earlier makes the hash cover the junk. Include the constraint table (size,
   format, digest, content, variation, timing, containment).

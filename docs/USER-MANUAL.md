@@ -89,7 +89,7 @@ Expected:
 ```
 tripwire: canary planted at <addr> len 4096
 tripwire: open hook armed on do_sys_openat2
-tripwire: capability manifest -- export boundary (optional, ...): ARMED (__kernel_write)
+tripwire: capability manifest -- export boundary (optional, ...): ARMED (kernel_write)
 tripwire: loaded (detect + resist; memory channels POISONED (junk reads))
 ```
 
@@ -135,7 +135,7 @@ sudo dmesg | tail -3
 sudo rmmod tw_fixture
 ```
 
-Expected: one `__kernel_write` record with `confirmed=1`, `kind=success`,
+Expected: one `kernel_write` record with `confirmed=1`, `kind=success`,
 `content=present`.
 
 ```sh
@@ -162,7 +162,7 @@ clean if no case ran.
 Records go to `dmesg` and look like:
 
 ```
-tripwire: __kernel_write [attempt] confirmed=0 kind=attempt sig=0x02
+tripwire: kernel_write [attempt] confirmed=0 kind=attempt sig=0x02
 content=absent boundary=1 ctx=0(0x0) owner=vmlinux task=user:4242(insmod) ns:0
 auid=unset ses=4294967295 ns=...
 ```
