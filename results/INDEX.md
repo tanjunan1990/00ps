@@ -8,17 +8,17 @@ to deception routes; for detect-only routes it is `—`.
 
 | Case | Tool | Route | Runs | Detected | Contained | p95 latency | Notes |
 |---|---|---|---|---|---|---|---|
-| P-LIME-DISK | LiME (disk, `format=lime`) | module → `kernel_write` | | | | | |
+| P-LIME-DISK | LiME (disk, `format=lime`) | module → `kernel_write` | 1 | 1 | 1 | — | first measured 2026-11-15; see `2026-11-15-lime/`; run C is the pre-confirmation leak window |
 | P-LIME-TCP | LiME (network) | module → `kernel_sendmsg` | | | | | detect-only until P3 |
 | P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | | | | | canary cannot confirm |
-| P-AVML | AVML | `/proc/kcore` | | | | | |
+| P-AVML | AVML | `/proc/kcore` | 1 | open record | 1 | — | pass-through control found 5 copies; see `2026-11-15-avml/` |
 | P-DD-DEVMEM | `dd` | `/dev/mem` | | | | | |
 | P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
 | P-GCORE | `gcore` | `/proc/<pid>/mem` | | | | | |
 | P-PVM-READV | custom | `process_vm_readv` | | | | | detect-only |
 | P-FIXTURE-CANARY | fixture `mode=0` | `__kernel_write` | | | | | |
 | P-SWEEP | custom | `/proc/<pid>/*` | | | | | detect-only |
-| C-LIME-DISK | LiME, sensor unloaded | module → `kernel_write` | | | | | control; secret must be present |
+| C-LIME-DISK | LiME, sensor unloaded | module → `kernel_write` | 1 | — | 0 | — | control: 14 copies present, so the test is valid |
 | N-PS | `ps` | metadata | | | | | must not confirm |
 | N-TOP | `top` | metadata | | | | | must not confirm |
 | N-APT | `apt-get` | metadata + bulk I/O | | | | | must not confirm |
