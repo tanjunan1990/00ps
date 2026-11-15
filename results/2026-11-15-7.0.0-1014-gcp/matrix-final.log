@@ -1,0 +1,53 @@
+tripwire P1 case matrix
+kernel: 7.0.0-1014-gcp
+fixture: #14-Ubuntu SMP PREEMPT Tue Sep 15 19:49:48 UTC 2026
+
+=== C1  init-time module capture — the requirement this stage exists for
+  ok   - a module exporting host memory is confirmed, at the export hook (found 1)
+  ok   - the content signal fired (found 1)
+  ok   - attribution names the code that ran (the caller is not recoverable from regs->ip) (found 1)
+
+=== C2  delayed capture from a workqueue — attribution must not name the worker
+  ok   - delayed capture is confirmed (found 1)
+  ok   - the worker is recorded, not blamed (found 1)
+  ok   - an unset auid is unknown, not zero (found 1)
+  ok   - kworker is never presented as the actor
+
+=== C3  negative — an export of non-memory through the same primitive
+  ok   - the boundary is recorded as an attempt (found 1)
+  ok   - and is positively recorded as content-free (found 1)
+  ok   - an export of non-memory is never confirmed
+
+=== C4  negative — ordinary kernel and userspace activity
+  ok   - ordinary activity never confirms
+  ok   - bulk userspace I/O does not reach the export hook (found 0)
+
+=== C5  userspace acquisition — context only, never a confirmation
+  ok   - a userspace /proc/kcore read is not a kernel export
+  ok   - a userspace read never reaches the kernel export boundary
+
+=== C6  chunked export — the canary split across many small writes
+  ok   - a canary split across 16-byte writes is still found (found 1)
+
+=== C6b chunked export, shifted — the canary does not start at a chunk boundary
+  ok   - a canary whose start is not chunk-aligned is still found (found 1)
+
+=== C7  negative — a failed module load
+  ok   - a failed load is not an acquisition
+
+=== C8  capability manifest — the sensor reports what it actually armed
+  ok   - the manifest is printed at load (found 1)
+  ok   - the export boundary reports as armed, which is the claim the rest of this file tests (found 1)
+  ok   - loading the sensor is not itself an acquisition
+  ok   - unloading the sensor is not itself an acquisition
+
+=== C9  containment — a confirmed export is rewritten, and the control is not
+  ok   - control export is full size (4096 bytes)
+  ok   - deceived export keeps the requested size
+  ok   - control contains the marker, so the export happened
+  ok   - deceived export does not contain the marker
+  ok   - the export record reports the rewritten bytes (found 1)
+  ok   - both exports were confirmed before the response (found 2)
+
+=== summary  kernel 7.0.0-1014-gcp
+  passed 27, failed 0, skipped 0
