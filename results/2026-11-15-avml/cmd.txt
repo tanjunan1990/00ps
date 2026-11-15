@@ -1,0 +1,8 @@
+# control: same sensor, whole read passes through
+sudo insmod ~/tw/tripwire_lkm.ko block_modules=0 keep_bytes=10000000000
+sudo ~/avml acquire /var/tmp/avml-A.lime
+sudo grep -a -c "$SECRET" /var/tmp/avml-A.lime
+# test: same sensor, default keep_bytes
+sudo insmod ~/tw/tripwire_lkm.ko block_modules=0
+sudo ~/avml acquire /var/tmp/avml-B.lime
+sudo grep -a -c "$SECRET" /var/tmp/avml-B.lime
