@@ -149,6 +149,11 @@ contained, with a control run proving it.
 
 **Exit:** one of two builds, chosen deliberately and recorded.
 
+**Decision 2026-11-16 (provisional): no-go.** Concealment is not built; the
+visible build ships and the report states the limitation. Revisit at the
+20 November review only if the report, manual and video are already on
+schedule.
+
 ---
 
 ## P5 — Evaluation (21–24 Nov)

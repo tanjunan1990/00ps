@@ -584,6 +584,15 @@ rate matters more than the true-positive rate at low prevalence. Instrumentation
 heavy enough to change the collector's behaviour would invalidate its own
 measurements; the overhead table is the check.
 
+**Concealment is not shipped.** The design describes an all-or-none
+concealment layer, and the decision on 16 November was not to build it: with the
+remaining time it would have put the report and the demonstration at risk, and
+it is the claim hardest to prove. The evaluated build is visible in `lsmod`,
+`dmesg`, the module tree and the kprobe list, and its canary address is printed
+at load for the test fixture. The deception results do not depend on
+concealment; the "examiner does not retry" argument does, and the report does
+not make that argument as a measured claim.
+
 **Dual use.** The same behaviour that protects a host from unauthorised
 collection obstructs a legitimate examiner. The tool makes no attempt to judge
 intent, and a record is evidence of behaviour rather than of wrongdoing. Its

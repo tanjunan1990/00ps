@@ -331,6 +331,13 @@ events, readable only by a caller presenting a secret established at load. If
 that is not built in time, the manifest goes to `dmesg` and concealment is
 reported as partial, which is a deviation the report names.
 
+**Decision, 2026-11-16 (lead, provisional): no-go.** Concealment is not built.
+With the remaining time, building it would put the report, manual and video at
+risk, and its claim is the hardest of the set to demonstrate. The visible build
+ships and the report says so in its limits. The decision is provisional until
+the 20 November review and is reversible, but only by trading deliverable time
+for it.
+
 ---
 
 ## 9. Evidence and reporting
@@ -361,7 +368,9 @@ reported as partial, which is a deviation the report names.
 - One kernel family, x86_64, named matrix only.
 - The canary is prior art, strippable, and an authorized examiner trips it
   identically.
-- Concealment, if shipped, is only as good as its weakest closed vector.
+- Concealment is **not shipped** (decision 2026-11-16). The sensor is visible in
+  `lsmod`, `/sys/module`, `dmesg` and the kprobe list, and the canary address is
+  printed at load for the test fixture.
 
 ---
 
