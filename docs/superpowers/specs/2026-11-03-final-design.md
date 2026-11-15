@@ -279,19 +279,23 @@ switch. Detect-only is a first-class mode, not a debug flag. If the
 classification is not confirmed, the bytes pass through untouched and the
 record says why.
 
-**Implemented and measured, 2026-11-15.** A confirmation marks the exporting
-task, and the actor's later exports are rewritten too — otherwise a dump would
-lose only the page that carried the marker. The mark is time-bounded and
-applies to user tasks only; a workqueue collector is detected but not
-contained. Against LiME on `7.0.0-1014-gcp`, secret allocated after the sensor:
-`deceive=0` left 16 copies in the image, `deceive=1` left 0, at identical size
-(8,586,055,872 bytes). Secret allocated *before* the sensor: 1 copy survived.
+**Implemented, and the repeats changed it, 2026-11-16.** The first response
+waited for content confirmation with a single marker page. Three paired LiME
+runs showed that was not reliable: 2 of 3 runs leaked 1-2 copies of a secret
+whose pages happened to precede the marker. Physical placement is not a rate.
 
-That last number is the boundary, and it is not a defect in the response.
-Confirmation is retrospective: pages exported before the marker page are real,
-so the leak window is the prefix of the dump, not the whole dump. Planting the
-marker earlier, or in several pages, is the mitigation and is future work. The
-report states this beside the containment result, not in a footnote.
+Two changes. The marker is now planted in 64 pages (256 KiB), so the first hit
+arrives much earlier in a frame-order walk. And `do_init_module` pre-arms the
+loader's task when the module is tainted out-of-tree or unsigned — before the
+module's init exports anything. After both: 3/3 paired runs contain (controls
+3-5 copies), and the pre-sensor-secret case that leaked 1 copy now contains.
+
+The pre-arm is a **heuristic, not a confirmation**, and it is labelled as one:
+a legitimate out-of-tree module that writes through `kernel_write` during init
+would have that write replaced, and `deceive=0` disables it. A module already
+resident when the sensor loads is never pre-armed; it is caught by content, and
+its prefix remains real. That is the only ordering in which the leak window
+survives.
 
 ---
 
