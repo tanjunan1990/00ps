@@ -299,10 +299,11 @@ string-dense, slab-like — selected per page and seeded per acquisition. The
 evaluation reports entropy, ASCII ratio and zero-page fraction against a real
 image rather than claiming indistinguishability.
 
-The response is gated on a confirmed classification, with detect-only as a
-first-class mode. A false positive at a kernel export primitive corrupts
-legitimate data on its way to disk; specificity is therefore a safety property,
-not only an accuracy metric.
+The content response is gated on a confirmed classification. The module-load
+pre-arm is the one exception, labelled as a heuristic rather than a
+confirmation, and `deceive=0` disables both. A false positive at a kernel export
+primitive corrupts legitimate data on its way to disk; specificity is therefore
+a safety property, not only an accuracy metric.
 
 #### 4.5 Concealment
 
@@ -349,7 +350,7 @@ Generated from the source at submission; the table below is the current set.]*
 | `__x64_sys_read`, `__x64_sys_pread64` | kretprobe | rewrite the caller's buffer | implemented |
 | `__x64_sys_readv`, `preadv`, `preadv2` | kretprobe | rewrite iovecs | implemented |
 | `__x64_sys_close`, `__fput` | kprobe | release the binding | implemented (fd-keyed) |
-| `kernel_write` (fallback `__kernel_write`) | kprobe | export-boundary observation | implemented, detect-only |
+| `kernel_write` (fallback `__kernel_write`) | kprobe | export boundary, rewrite | implemented, deceptive (pre-armed) |
 | page-copy primitive | kprobe | export deception | planned |
 | `do_init_module`, `load_module` | kprobe | module-load evidence, blocking | implemented |
 | `__x64_sys_process_vm_readv` | kprobe | detect only | detect only (armed) |
@@ -534,12 +535,25 @@ run. The sensor produced zero confirmations and zero `kernel_write` successes,
 full case matrix, including the chunked and containment cases, passed 33 of 33
 assertions.
 
-#### 6.5 Pending
+#### 6.5 Detect-only routes
 
-`process_vm_readv`, ten repetitions per case, and a benchmark for overhead are
-not yet run. `process_vm_readv` and `ptrace` are recorded as detection-only
-routes; whether they can be deceived without breaking debuggers is an open
-question. None of these is estimated here.
+`process_vm_readv` never opens a path, so the path response cannot see it, and
+poisoning it would break every profiler and debugger. A target process holding a
+32-byte secret was read with a minimal `process_vm_readv` tool: the sensor
+recorded the call once, and the secret was still returned. That is the stated
+posture — detection without containment — rather than an untested claim.
+
+`ptrace` PEEK/POKE is hooked on the same basis. No tool in the evaluation set
+exercised it: `gcore`, which looked like a ptrace tool, read through
+`/proc/<pid>/task/<tid>/mem` with `pread64` and was contained after the task
+alias was added to the classifier.
+
+#### 6.6 Pending
+
+Ten repetitions per case are not yet run; the three paired runs in §6.1 and
+§6.2 are the current rate. The overhead benchmark is in §6.3. Whether
+`process_vm_readv` and `ptrace` can be deceived without breaking debuggers
+remains an open question, and neither is estimated here.
 
 ### 7. Discussion and limitations
 

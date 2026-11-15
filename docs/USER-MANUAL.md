@@ -87,9 +87,12 @@ sudo dmesg | tail -20
 Expected:
 
 ```
-tripwire: canary planted at <addr> len 4096
+tripwire: canary planted at <addr> len 4096 pages 64
 tripwire: open hook armed on do_sys_openat2
 tripwire: capability manifest -- export boundary (optional, ...): ARMED (kernel_write)
+tripwire: trace routes: ptrace armed, process_vm_readv armed (detect only)
+tripwire: read family: read pread64 readv preadv preadv2
+tripwire: export response: DECEIVE (confirmed actor, random bytes)
 tripwire: loaded (detect + resist; memory channels POISONED (junk reads))
 ```
 
@@ -194,7 +197,7 @@ visible, not silent.
 |---|---|---|
 | Poison (default) | `poison=1` | the open succeeds, reads past `keep_bytes` are junk |
 | Block | `poison=0` | memory-channel opens fail with `-EACCES` |
-| Detect-only | not yet a parameter | planned: record, never rewrite. Today it is emulated by not loading the module |
+| Export detect-only | `deceive=0` | record the export, never rewrite and never pre-arm. Path poisoning is unaffected |
 
 Block mode is **overt**: the collector sees the failure and knows something is
 there. It is a fallback, not the intended posture.

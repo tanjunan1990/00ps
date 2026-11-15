@@ -66,32 +66,41 @@ actively tampers with the sensor. Hypervisor-, DMA-, and firmware-based acquisit
 are separate coverage questions and must not be claimed as supported without
 their own design and validation.
 
-**Current status: unmet, and partly implemented.** The tree in this workspace is
-[`tw_main.c`](../tw_main.c) — `tripwire_lkm.c` v0.4, restructured by P1 — plus
-the policy, attribution and canary layers. As of the P1 commits it:
+**Current status: detection implemented and measured; containment implemented
+on the covered routes; the full evaluation matrix is not yet complete.** The
+tree in this workspace is [`tw_main.c`](../tw_main.c), with the policy,
+attribution and canary layers. It now:
 
 - classifies every open through the policy layer (`tw_policy.h`) and poisons
-  reads on the four path-based memory channels;
-- carries a kprobe on `kernel_write` (falling back to `__kernel_write`) that
-  records the export boundary, and a
-  canary that can confirm content when the marker is inside the bytes written;
+  reads across the read family — `read`, `pread64`, `readv`, `preadv`,
+  `preadv2` — including the `/proc/<pid>/task/<tid>/mem` alias;
+- records the export boundary at `kernel_write` (falling back to
+  `__kernel_write`), rewrites confirmed exports, and pre-arms the response when
+  an out-of-tree or unsigned module loads, before that module's init exports
+  anything;
 - attributes code owner through `sprint_symbol()` and records the four
   attribution questions, with `unknown` where the kernel cannot answer.
 
+Measured on `7.0.0-1014-gcp` (2026-11-15/16): LiME contained in 3 of 3 paired
+runs (controls found 3-5 copies), AVML in 3 of 3 (controls 4), `gcore`
+contained after the task-alias fix; the negative set produced no confirmations
+and no oops; 43/43 unit tests and 33/33 host assertions pass. The evidence is
+in [`results/`](../results/).
+
 It does **not** yet:
 
-- rewrite or poison the exported bytes. The export hook is detect-only, so a
-  module that copies RAM and writes it out is recorded, not deceived;
 - observe `kernel_sendmsg`, so kernel-to-network acquisition is invisible;
 - see a copy that calls nothing hookable — direct-map dereference, or a copy the
   compiler inlined;
+- contain `process_vm_readv` or `ptrace`, which are recorded but not poisoned;
+- bind by `struct file`: a duplicated descriptor escapes, and path aliasing
+  beyond the task alias is still string-matched;
 - conceal itself: it appears in `lsmod`, in `dmesg`, and prints its canary
-  address at load.
+  address at load (decision 2026-11-16: no-go);
+- meet every evaluation target: the open-heavy workload costs +9.5% against a
+  5% target, and ten-repetition rates are not yet run.
 
-The requirement therefore remains **unmet** in the sense that matters: no
-accuracy, latency or overhead has been measured on a host, and the
-kernel-mode deception path does not exist. The 2026-11-03 final design is what
-closes it.
+The requirement is therefore **partly met and measured**, not complete.
 
 Module-load logging and module-load blocking do not satisfy this requirement.
 They act on a module's entry and not on its behaviour, and neither observes a
