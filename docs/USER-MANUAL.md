@@ -209,9 +209,14 @@ there. It is a fallback, not the intended posture.
   path. Relative paths, symlinks and bind mounts can evade classification.
 - The fd binding is keyed by `(tgid, fd)` in a 256-entry table; collisions can
   bind the wrong file, and an implicit close at process exit is not tracked.
-- Export deception begins at the **first confirmation**. Pages a collector
-  exported before the canary page are real memory; every page after it is
-  rewritten. The leak window is the prefix of the dump, not the whole dump.
+- Export deception normally begins at the **first confirmation**. For a module
+  that loads while the sensor is resident, an out-of-tree or unsigned module
+  load pre-arms the response before its init runs, so every exported page is
+  covered. For a module already resident, only content confirmation applies
+  and the pages before the first marker page are real.
+- The pre-arm is a heuristic, not a confirmation: a legitimate out-of-tree
+  module writing through `kernel_write` during init would have that write
+  replaced. `deceive=0` disables the pre-arm with the rest of the response.
 - A collector exporting from a **workqueue** is detected but not contained: the
   worker is not the actor, and marking it would corrupt unrelated writes.
 - With `digest=<alg>`, the collector hashes the buffer before `kernel_write`,

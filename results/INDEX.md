@@ -8,7 +8,7 @@ to deception routes; for detect-only routes it is `—`.
 
 | Case | Tool | Route | Runs | Detected | Contained | p95 latency | Notes |
 |---|---|---|---|---|---|---|---|
-| P-LIME-DISK | LiME (disk, `format=lime`) | module → `kernel_write` | 1 | 1 | 1 | — | first measured 2026-11-15; see `2026-11-15-lime/`; run C is the pre-confirmation leak window |
+| P-LIME-DISK | LiME (disk, `format=lime`) | module → `kernel_write` | 3 | 3 | 3 | — | 3/3 contained after the pre-arm; controls 3-5 copies; see `2026-11-16-prearm/` |
 | P-LIME-TCP | LiME (network) | module → `kernel_sendmsg` | | | | | detect-only until P3 |
 | P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | | | | | canary cannot confirm |
 | P-AVML | AVML | `/proc/kcore` | 1 | open record | 1 | — | pass-through control found 5 copies; see `2026-11-15-avml/` |

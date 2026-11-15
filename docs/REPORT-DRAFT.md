@@ -416,17 +416,34 @@ present both in page cache and in a sleeping process. Each dump was
 8,586,055,872 bytes. A copy in the image is the ground truth; the sensor's
 record is not.
 
-| Run | Sensor | Response | Secret allocated | Copies in image |
-|---|---|---|---|---|
-| control | not loaded | — | before dump | 14 |
-| A | loaded | `deceive=0` | after sensor load | 16 |
-| B | loaded | `deceive=1` | after sensor load | **0** |
-| C | loaded | `deceive=1` | before sensor load | 1 |
+**Repeats first, because one run is not a rate.** The first response design
+waited for content confirmation, with a single marker page. Three paired runs
+showed it was not reliable:
 
-The comparison that carries the claim is **A against B**: the same sensor, the
-same collector, the same kernel, the same dump size, and the only difference is
-the response. The control run shows the secret is findable at all, so the zero
-in B is not a broken collector. In B the sensor's record reports the first
+| Pair | `deceive=0` copies | `deceive=1` copies |
+|---|---|---|
+| 1 | 4 | 1 |
+| 2 | 4 | 0 |
+| 3 | 3 | 2 |
+
+Whether a secret's pages are exported before or after the marker is a
+physical-placement accident. The single zero we first observed was placement,
+not containment. This is the reason the protocol requires repeats.
+
+**Two changes.** The marker is now planted in 64 pages, not one, so the first
+hit arrives much earlier in a frame-order walk. And the module-load hook
+pre-arms the loader's task when the module is tainted out-of-tree or unsigned,
+which happens before the module's init exports anything. After both, three
+paired runs:
+
+| Pair | `deceive=0` copies | `deceive=1` copies | pre-armed |
+|---|---|---|---|
+| 1 | 3 | **0** | 1 |
+| 2 | 5 | **0** | 1 |
+| 3 | 4 | **0** | 1 |
+
+The case that previously leaked — the secret allocated before the sensor — now
+reports 0 copies. The sensor's record for a contained run reports the first
 confirmed export and the rewritten length:
 
 ```
@@ -437,12 +454,12 @@ content=present boundary=1 ... poisoned=4096
 The dump took 45 s with the response off and 57 s with it on — a 27% increase
 on this host, reported as an observation, not as the overhead result.
 
-**Run C bounds the claim.** With the secret allocated before the sensor, its
-page sits at a lower frame than the canary, LiME reaches it before the first
-confirmation, and one copy survives. The correct statement is that deception
-begins at the first confirmation: the pages before the marker are real, and
-every page after it is rewritten. Planting the marker earlier, or in several
-pages, is the mitigation and is not claimed here.
+**The residual is stated.** The pre-arm is a heuristic, not a content
+confirmation: a legitimate out-of-tree module that writes through
+`kernel_write` during init would have that write replaced, and `deceive=0`
+disables it. A module loaded *before* the sensor is never pre-armed; it is
+still caught by content, so its prefix remains real — the old leak window
+applies to that ordering only.
 
 #### 6.2 Pending
 
@@ -459,11 +476,12 @@ estimated in this draft.
 The claim this paper makes is deliberately narrow, and the limits are part of
 it rather than an appendix.
 
-**The first pages of a dump are real.** Confirmation is retrospective: the
-sensor knows the export is host memory only when it sees the marker, and by
-then the collector has already written the pages before it. The leak window is
-that prefix, not the whole image. Against LiME with a secret placed before the
-sensor it was measurable; with the secret placed after it, it was zero.
+**A module that loaded before the sensor keeps the prefix window.**
+Confirmation is retrospective: the sensor knows an export is host memory only
+when it sees the marker, and by then the pages before it have been written. The
+pre-arm closes this for a module that loads while the sensor is resident, but a
+module that was already resident is never pre-armed. The leak window is that
+prefix, not the whole image.
 
 **A validation-aware examiner defeats the deception.** If the examiner writes a
 unique string into memory, acquires, and searches the image, the string is
