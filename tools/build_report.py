@@ -421,10 +421,10 @@ def main():
                 i += 1
             p = doc.add_paragraph()
             pf = p.paragraph_format
-            pf.left_indent = Inches(0.22)
-            pf.first_line_indent = Inches(-0.22)
-            pf.space_after = Pt(2)
-            add_runs(p, " ".join(parts), size=8)
+            pf.left_indent = Inches(0.2)
+            pf.first_line_indent = Inches(-0.2)
+            pf.space_after = Pt(1)
+            add_runs(p, " ".join(parts), size=7.5)
             continue
 
         # ordinary paragraph, joined across wrapped lines
