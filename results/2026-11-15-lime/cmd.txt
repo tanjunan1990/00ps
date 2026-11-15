@@ -1,0 +1,12 @@
+# control: no sensor
+sudo insmod ~/LiME/src/lime-7.0.0-1014-gcp.ko path=/var/tmp/control.lime format=lime
+# A: sensor loaded, response off
+sudo insmod ~/tw/tripwire_lkm.ko block_modules=0 deceive=0
+sudo insmod ~/LiME/src/lime-7.0.0-1014-gcp.ko path=/var/tmp/A.lime format=lime
+# B: sensor loaded, response on, secret created after the sensor
+sudo insmod ~/tw/tripwire_lkm.ko block_modules=0 deceive=1
+sudo insmod ~/LiME/src/lime-7.0.0-1014-gcp.ko path=/var/tmp/B.lime format=lime
+# C: response on, secret created BEFORE the sensor
+sudo insmod ~/tw/tripwire_lkm.ko block_modules=0 deceive=1
+sudo insmod ~/LiME/src/lime-7.0.0-1014-gcp.ko path=/var/tmp/C.lime format=lime
+# each: grep -a -c "$SECRET" <dump>

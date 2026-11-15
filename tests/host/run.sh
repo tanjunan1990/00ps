@@ -36,6 +36,17 @@
 #      is still worth making, as a check that the hook is narrow rather than a
 #      log of every write on the host.
 #
+#   5. loud=1 on every load.  The printk rate limiter is correct for a
+#      deployment and wrong for a harness that counts records: a 7-byte-chunk
+#      export spends the whole 10-per-5-seconds budget before the record the
+#      case is waiting for is printed, which read as "the marker was not found"
+#      when it had been found.  loud=1 is a test-only parameter.
+#
+# C9 is the containment case: the same export twice, once with the response
+# off and once on, asserting that the marker is in the control's file and not
+# in the deceived one.  Without the control, absence would only prove the
+# fixture failed to export.
+#
 # C8 was replaced. The plan asserted owner=self never appears; owner is
 # vmlinux at every P1 hook point, so that assertion could not fail for any
 # reason connected to the self-check. What it tests here is the capability
@@ -96,7 +107,7 @@ canary_addr() {
 }
 
 load_sensor() {
-	sudo insmod "$ROOT/tripwire_lkm.ko" block_modules=0
+	sudo insmod "$ROOT/tripwire_lkm.ko" block_modules=0 loud=1
 }
 
 printf 'tripwire P1 case matrix\nkernel: %s\nfixture: %s\n' \
@@ -248,6 +259,66 @@ expect_count 1 "ARMED (kernel_write)" \
 expect_absent "confirmed=1" "loading the sensor is not itself an acquisition"
 sudo rmmod tripwire_lkm
 expect_absent "confirmed=1" "unloading the sensor is not itself an acquisition"
+
+# ---------------------------------------------------------------- C9
+say "C9  containment — a confirmed export is rewritten, and the control is not"
+# The control is the same export with the response switched off. Without it,
+# "the marker is absent from the output" could mean the fixture never exported
+# it. With it, the difference is the response and nothing else.
+sudo rmmod tripwire_lkm 2>/dev/null
+case_begin
+load_sensor || bad "sensor reload"
+CANARY2=$(canary_addr)
+REAL=/var/tmp/tw-c9-real.bin
+POIS=/var/tmp/tw-c9-poisoned.bin
+rm -f "$REAL" "$POIS"
+
+if [ -z "$CANARY2" ]; then
+	skip "C9: no canary address"
+elif [ ! -e /sys/module/tripwire_lkm/parameters/deceive ]; then
+	skip "C9: this build has no deceive parameter"
+else
+	# Control: response off. The buffer reaches the file unmodified.
+	echo 0 | sudo tee /sys/module/tripwire_lkm/parameters/deceive >/dev/null
+	sudo insmod "$ROOT/tools/tw_fixture.ko" mode=0 ptr="0x$CANARY2" len=4096 \
+		file="$REAL" delay_s=0
+	sudo rmmod tw_fixture; sleep 1
+
+	# Test: response on. Same export, same address, same length.
+	echo 1 | sudo tee /sys/module/tripwire_lkm/parameters/deceive >/dev/null
+	sudo insmod "$ROOT/tools/tw_fixture.ko" mode=0 ptr="0x$CANARY2" len=4096 \
+		file="$POIS" delay_s=0
+	sudo rmmod tw_fixture; sleep 1
+
+	if [ -s "$REAL" ] && [ "$(stat -c %s "$REAL")" = 4096 ]; then
+		ok "control export is full size ($(stat -c %s "$REAL") bytes)"
+	else
+		bad "control export missing or wrong size"
+	fi
+	if [ -s "$POIS" ] && [ "$(stat -c %s "$POIS")" = 4096 ]; then
+		ok "deceived export keeps the requested size"
+	else
+		bad "deceived export missing or wrong size -- size is itself a tell"
+	fi
+
+	MARKER=$(od -An -v -tx1 -N32 "$REAL" | tr -d ' \n')
+	REALHEX=$(od -An -v -tx1 "$REAL" | tr -d ' \n')
+	POISHEX=$(od -An -v -tx1 "$POIS" | tr -d ' \n')
+
+	case "$REALHEX" in
+	*"$MARKER"*) ok "control contains the marker, so the export happened" ;;
+	*)           bad "control does not contain the marker -- test invalid" ;;
+	esac
+	case "$POISHEX" in
+	*"$MARKER"*) bad "deceived export still contains the marker" ;;
+	*)           ok "deceived export does not contain the marker" ;;
+	esac
+
+	expect_count 1 "poisoned=4096" "the export record reports the rewritten bytes"
+	expect_count 2 "confirmed=1" "both exports were confirmed before the response"
+fi
+
+rm -f "$REAL" "$POIS" 2>/dev/null
 
 # ----------------------------------------------------------------
 cleanup

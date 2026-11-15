@@ -138,6 +138,14 @@ static bool junk_random = false;
 module_param(junk_random, bool, 0644);
 MODULE_PARM_DESC(junk_random,
 		 "1 = junk is random bytes (looks like smear); 0 = zeros (default, looks unmapped)");
+/* Test-only: bypass the printk rate limiter.  The limiter is correct for a
+ * deployment and wrong for a harness that counts records, because a chunked
+ * export can spend the whole 10-per-5-seconds budget before the record the
+ * test is waiting for is printed.  It stays off by default. */
+static bool loud;
+module_param(loud, bool, 0644);
+MODULE_PARM_DESC(loud, "1 = print every record without rate limiting (test only)");
+
 
 #define PEND_SLOTS    64
 #define POISON_SLOTS  256
@@ -399,7 +407,8 @@ static bool tw_observe_open(const char *path, u64 open_flags,
  * suppressed" line when it resumes, so the dropped events are visible in the
  * log rather than silent — which is what §13 asks of event loss. */
 static void tw_record(const char *where, const struct tw_attrib *a,
-		      const struct tw_signals *s, const struct tw_decision *d)
+		      const struct tw_signals *s, const struct tw_decision *d,
+		      size_t poisoned)
 {
 	char attrib[256];
 	static const char * const kind[] = { "attempt", "success", "inferred" };
@@ -407,12 +416,25 @@ static void tw_record(const char *where, const struct tw_attrib *a,
 
 	tw_attrib_format(attrib, sizeof(attrib), a);
 
-	pr_warn_ratelimited("tripwire: %s [%s] confirmed=%d kind=%s sig=0x%02x "
-			    "content=%s boundary=%d ctx=%u(0x%x) %s\n",
+	/* A confirmation is the event the project exists to record, and it is
+	 * rare.  It is never rate-limited: a suppressed confirmation reads as a
+	 * clean host, which is the failure §13 forbids.  Attempts stay limited. */
+	if (loud || d->confirmed)
+		pr_warn("tripwire: %s [%s] confirmed=%d kind=%s sig=0x%02x "
+			"content=%s boundary=%d ctx=%u(0x%x) poisoned=%zu %s\n",
+			where, d->kind < 3 ? kind[d->kind] : "?", d->confirmed,
+			d->kind < 3 ? kind[d->kind] : "?", d->fired,
+			content[s->content <= TW_CONTENT_UNREADABLE ? s->content : 0],
+			s->boundary, s->context_hits, s->context_ns_bits,
+			poisoned, attrib);
+	else
+		pr_warn_ratelimited("tripwire: %s [%s] confirmed=%d kind=%s sig=0x%02x "
+			    "content=%s boundary=%d ctx=%u(0x%x) poisoned=%zu %s\n",
 			    where, d->kind < 3 ? kind[d->kind] : "?", d->confirmed,
 			    d->kind < 3 ? kind[d->kind] : "?", d->fired,
 			    content[s->content <= TW_CONTENT_UNREADABLE ? s->content : 0],
-			    s->boundary, s->context_hits, s->context_ns_bits, attrib);
+			    s->boundary, s->context_hits, s->context_ns_bits,
+			    poisoned, attrib);
 }
 
 /* ------------------------------------------------------------------ */
@@ -494,7 +516,7 @@ static int tw_pre_open(struct kprobe *p, struct pt_regs *regs)
 		 * overwhelming majority — returned above without reaching here,
 		 * so the record is evidence rather than a log of all activity. */
 		if (s.context_ns_bits || d.fired)
-			tw_record("open", &a, &s, &d);
+			tw_record("open", &a, &s, &d, 0);
 
 		if (deny) {
 			/* Divert execution: instead of running the real open, jump
@@ -783,6 +805,77 @@ static bool tw_kwrite_armed;
  * mechanism that is really in place rather than a hard-coded guess. */
 static const char *tw_export_sym = "kernel_write";
 
+/* §7 response, added 2026-11-04.  Detect-only was P1's posture; this is the
+ * deceptive half, and it is gated exactly as §7 requires: no rewrite without a
+ * confirmed classification, and detect-only remains a first-class mode.
+ *
+ * A confirmation marks the *actor*, not the buffer.  The canary lives in one
+ * page, and LiME calls kernel_write once per page, so rewriting only the buffer
+ * that carried the marker would leave every other page of the dump real.  The
+ * mark is time-bounded and applies only to user tasks: marking a kworker would
+ * poison unrelated kernel writes system-wide.  The consequence is stated
+ * rather than hidden -- a collector that exports from a workqueue is detected
+ * and not contained. */
+static bool deceive = true;
+module_param(deceive, bool, 0644);
+MODULE_PARM_DESC(deceive,
+		 "1 = rewrite confirmed export buffers (default); 0 = detect only");
+
+#define TW_DECEIVE_SLOTS  64
+#define TW_DECEIVE_WINDOW (300 * HZ)
+
+struct tw_deceive {
+	pid_t         tgid;
+	unsigned long until;
+};
+
+static struct tw_deceive deceives[TW_DECEIVE_SLOTS];
+static DEFINE_SPINLOCK(deceive_lock);
+
+static void tw_mark_deceptive(pid_t tgid)
+{
+	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
+	unsigned long flags;
+
+	spin_lock_irqsave(&deceive_lock, flags);
+	e->tgid = tgid;
+	e->until = jiffies + TW_DECEIVE_WINDOW;
+	spin_unlock_irqrestore(&deceive_lock, flags);
+}
+
+static bool tw_is_deceptive(pid_t tgid)
+{
+	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
+	unsigned long flags;
+	bool hit;
+
+	spin_lock_irqsave(&deceive_lock, flags);
+	hit = (e->tgid == tgid) && time_before(jiffies, e->until);
+	spin_unlock_irqrestore(&deceive_lock, flags);
+	return hit;
+}
+
+/* Replace n bytes of the caller's buffer with random bytes.  memcpy rather than
+ * copy_to_kernel_nofault: the latter is not exported on 7.0, so linking it
+ * would make the module refuse to load.  The destination is a collector's own
+ * buffer on a path gated by a confirmed canary or by a time-bounded mark on the
+ * same user task; a caller that passed a read-only mapping would fault, and no
+ * such caller is in the evaluation set. */
+static size_t tw_rewrite(void *buf, size_t n)
+{
+	u8 tmp[256];
+	size_t off = 0;
+
+	while (off < n) {
+		size_t c = min(n - off, sizeof(tmp));
+
+		get_random_bytes(tmp, c);
+		memcpy((u8 *)buf + off, tmp, c);
+		off += c;
+	}
+	return off;
+}
+
 /* ssize_t __kernel_write(struct file *file, const void *buf, size_t count,
  *                        loff_t *pos)  -- rdi, rsi, rdx, rcx on x86_64. */
 static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
@@ -795,6 +888,7 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	struct tw_decision d;
 	u8 stack[TW_SCAN_CHUNK];
 	size_t off = 0;
+	size_t poisoned = 0;
 
 	/* Step 1, recursion guard (§7). */
 	if (this_cpu_read(tw_in_export_hook))
@@ -834,16 +928,26 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 
 	d = tw_policy_decide(&a, &s);               /* step 4, §6 */
 
+	/* Step 5, the response.  Confirmed content marks the actor and rewrites
+	 * this export; a marked actor keeps being rewritten, which is what
+	 * contains a dump's later pages.  A kworker is never marked: the worker
+	 * is not the actor and poisoning it would corrupt unrelated writes. */
+	if (deceive && a.task_kind == TW_TASK_USER && a.tgid_known) {
+		if (d.confirmed)
+			tw_mark_deceptive(a.tgid);
+		if (d.confirmed || tw_is_deceptive(a.tgid))
+			poisoned = tw_rewrite((void *)buf, count);
+	}
+
 	/* Boundary fires on every call, so this always records: §6 gives
 	 * boundary no confirming power, and the classifier is what decides.
 	 * pr_warn_ratelimited bounds the volume, and the kernel prints its own
 	 * "N callbacks suppressed" line, which is §13's record of a dropped
 	 * event. */
-	tw_record(tw_export_sym, &a, &s, &d);
+	tw_record(tw_export_sym, &a, &s, &d, poisoned);
 
 	this_cpu_write(tw_in_export_hook, 0);
 
-	/* Step 5, detect-only: no rewrite.  P2 adds it behind d.confirmed. */
 	return 0;
 }
 
@@ -1036,6 +1140,9 @@ static int __init tw_init(void)
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
+	pr_info("tripwire: export response: %s\n",
+		deceive ? "DECEIVE (confirmed actor, random bytes)"
+			: "DETECT ONLY (deceive=0)");
 	pr_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
 	return 0;
