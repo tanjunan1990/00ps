@@ -159,11 +159,15 @@ run**, and without the control the result proves nothing.
 Use a **disk-backed** path for the images (`df -T /tmp`): a dump written to
 tmpfs consumes the RAM being dumped and changes the experiment.
 
+Pass LiME's parameters as separate `key=value` arguments. On Ubuntu 26.04's
+`insmod`, the older quoted single-string form fails with `Invalid parameters`;
+verified on the target host.
+
 ### 5a. Control: no sensor
 
 ```sh
 sudo rmmod tripwire_lkm 2>/dev/null   # sensor must be out
-cd ~/LiME/src && sudo insmod lime.ko "path=/tmp/control.lime format=lime"
+cd ~/LiME/src && sudo insmod lime.ko path=/tmp/control.lime format=lime
 sudo rmmod lime
 
 # Plant a secret that will be in RAM, then confirm it is in the control dump.
@@ -179,7 +183,7 @@ echo "$SECRET" > ~/tw-session/$(date +%F)/secret.txt
 sudo insmod tripwire_lkm.ko block_modules=0
 sudo dmesg | grep 'canary planted'
 
-cd ~/LiME/src && sudo insmod lime.ko "path=/tmp/poisoned.lime format=lime"
+cd ~/LiME/src && sudo insmod lime.ko path=/tmp/poisoned.lime format=lime
 sudo rmmod lime
 
 ls -l /tmp/control.lime /tmp/poisoned.lime   # sizes must match closely
