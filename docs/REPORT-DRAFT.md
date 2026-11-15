@@ -464,6 +464,12 @@ tripwire: kernel_write [success] confirmed=1 kind=success sig=0x03
 content=present boundary=1 ... poisoned=4096
 ```
 
+The 32-byte LiME header is passed through — writes below 256 bytes are treated
+as format metadata — so the image keeps its `EMiL` magic; only payload pages are
+rewritten. The first demo rewrote the header and produced an image that would
+fail its own magic check, which is a louder tell than the one deception exists
+to avoid.
+
 The dump took 45 s with the response off and 57 s with it on — a 27% increase
 on this host, reported as an observation, not as the overhead result.
 

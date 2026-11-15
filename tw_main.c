@@ -995,6 +995,13 @@ MODULE_PARM_DESC(deceive,
 #define TW_DECEIVE_SLOTS  64
 #define TW_DECEIVE_WINDOW (300 * HZ)
 
+/* Small writes are format metadata, not payload.  LiME writes a 32-byte header
+ * ("EMiL", version, range) before its first page; rewriting that with random
+ * bytes produces an image that fails its own magic check -- a louder tell than
+ * the one the deception exists to avoid.  Payload pages are >= 4 KiB, so a
+ * threshold below one page keeps headers while still covering every page. */
+#define TW_MIN_REWRITE 256
+
 struct tw_deceive {
 	pid_t         tgid;
 	unsigned long until;
@@ -1106,7 +1113,8 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	if (deceive && a.task_kind == TW_TASK_USER && a.tgid_known) {
 		if (d.confirmed)
 			tw_mark_deceptive(a.tgid);
-		if (d.confirmed || tw_is_deceptive(a.tgid))
+		if ((d.confirmed || tw_is_deceptive(a.tgid)) &&
+		    count >= TW_MIN_REWRITE)
 			poisoned = tw_rewrite((void *)buf, count);
 	}
 

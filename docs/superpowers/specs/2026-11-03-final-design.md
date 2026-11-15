@@ -254,6 +254,10 @@ only signal that *confirms*; the export boundary alone records an attempt.
   as a gap rather than claimed covered.
 - **Never at the source page.** Real RAM is not modified. The rewrite happens
   to a copy, on its way out.
+- **Small writes are metadata.** Writes below 256 bytes are passed through:
+  LiME's image header is 32 bytes, and randomising it makes the image fail its
+  own magic check — a louder tell than the one deception avoids. Payload pages
+  are 4 KiB and are rewritten.
 
 ### 7.3 What the fake bytes are
 
