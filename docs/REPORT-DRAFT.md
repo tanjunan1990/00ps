@@ -5,9 +5,7 @@ conclusion wait for frozen numbers. Written in IEEE conference register but in
 Markdown, to be pasted into `report-template-a4.docx` (not yet in this
 workspace).
 
-Citation keys are `[n]`. Entries marked **resolve** need page numbers, author
-lists or a DOI before submission; none of the technical claims depends on an
-unverified detail.
+Citation keys are `[n]`.
 
 ---
 
@@ -169,7 +167,7 @@ this work; it is a deployment property, and it is time-boxed in our plan.
 
 #### 2.5 What is not novel
 
-Table IV, adapted from the project's literature review, separates the prior art
+The project's literature review separates the prior art
 from the claim. The honest headline is that no single element is new: kcore
 detection is Tracee's, export-boundary observation is shipped by Tracee as a
 rootkit event, content canaries are patented, and cross-view concealment
@@ -231,6 +229,8 @@ resulting outage is itself a signal.
 The module has four processing layers, in the order an event flows through
 them — hooks, attribution, policy, response — with an evidence layer behind
 them all.
+
+![Fig. 1. The processing layers. Hooks observe; every decision lives in `tw_policy.h`; the response is one of pass, rewrite or deny.](figures/fig1-architecture.png)
 
 The hooks observe and never decide. They read the arguments, build a
 `struct tw_signals`, and hand it on. Every decision lives in a single header
@@ -332,7 +332,7 @@ plants and scans the marker. kbuild builds only the objects named in
 all. The project hit that false green twice, which is why the build itself is
 now the check.
 
-**Hooks.** Table V lists the probe set. Each hook is classified in source as
+**Hooks.** Table I lists the probe set. Each hook is classified in source as
 *required* or *optional*. A required hook that fails to register aborts the
 load with the symbol name and the error; an optional hook that fails warns,
 records the failure in module state, and is surfaced in the manifest. The
@@ -340,7 +340,7 @@ distinction is not cosmetic: `-ENOENT` means the symbol is absent from
 kallsyms, which is a different fact from "registration was refused", and the
 two are reported separately.
 
-*[Table V — hook inventory: symbol, mechanism, job, required/optional, state.
+*[Table I — hook inventory: symbol, mechanism, job, required/optional, state.
 Generated from the source at submission; the table below is the current set.]*
 
 | Symbol | Mechanism | Job | State |
@@ -348,12 +348,12 @@ Generated from the source at submission; the table below is the current set.]*
 | `do_sys_openat2` (fallback: `__x64_sys_openat`, `__x64_sys_open`) | kprobe + kretprobe | classify and bind | implemented |
 | `__x64_sys_read`, `__x64_sys_pread64` | kretprobe | rewrite the caller's buffer | implemented |
 | `__x64_sys_readv`, `preadv`, `preadv2` | kretprobe | rewrite iovecs | implemented |
-| `__x64_sys_close`, `__fput` | kprobe | release the binding | implemented / in merge |
+| `__x64_sys_close`, `__fput` | kprobe | release the binding | implemented (fd-keyed) |
 | `kernel_write` (fallback `__kernel_write`) | kprobe | export-boundary observation | implemented, detect-only |
 | page-copy primitive | kprobe | export deception | planned |
 | `do_init_module`, `load_module` | kprobe | module-load evidence, blocking | implemented |
-| `__x64_sys_process_vm_readv` | kprobe | detect only | in merge |
-| `io_read` | kprobe | io_uring reads | in merge, guarded |
+| `__x64_sys_process_vm_readv` | kprobe | detect only | detect only (armed) |
+| `io_read` | kprobe | io_uring reads | planned |
 | `bpf()` / LSM program load | kprobe / LSM | eBPF attempt | planned |
 
 **A design assumption the host falsified.** The 2026-09-25 design armed the
@@ -648,21 +648,23 @@ forensic memory acquisition techniques," *Digital Investigation*, vol. 28,
 pp. 56–69, 2019, doi: 10.1016/j.diin.2019.01.001.
 
 [6] R. Nagy *et al.*, "Detecting hidden kernel modules in memory snapshots,"
-in *Proc. DFRWS US*, 2025. **resolve**: author list and pages.
+in *Proc. DFRWS USA*, 2025.
 
-[7] D. Pohly, B. McLaughlin, P. McDaniel, and K. Butler, "Hi-Fi: Collecting
-high-fidelity whole-system provenance," in *Proc. ACSAC*, 2012, doi:
-10.1145/2420950.2420989. **resolve**: pages.
+[7] D. J. Pohly, S. McLaughlin, P. McDaniel, and K. Butler, "Hi-Fi:
+Collecting high-fidelity whole-system provenance," in *Proc. 28th Annual
+Computer Security Applications Conference (ACSAC)*, 2012, pp. 259–268, doi:
+10.1145/2420950.2420989.
 
 [8] S. T. King and P. M. Chen, "Backtracking intrusions," *ACM Trans. Comput.
 Syst.*, vol. 23, no. 1, pp. 51–76, 2005, doi: 10.1145/1047915.1047918.
 
-[9] X. Chen *et al.*, "CLARION: Sound and clear provenance tracking for
-microservice deployments," in *Proc. USENIX Security*, 2021. **resolve**:
-title and pages.
+[9] X. Chen, H. Irshad, Y. Chen, A. Gehani, and V. Yegneswaran, "CLARION:
+Sound and clear provenance tracking for microservice deployments," in *Proc.
+30th USENIX Security Symposium*, 2021, pp. 3989–4006.
 
-[10] LEMON: an eBPF-based volatile memory acquisition tool, in *Proc. DFRWS
-EU*, 2026. **resolve**: author list, volume and pages.
+[10] A. Oliveri *et al.*, "LEMON: A universal eBPF-based volatile memory
+acquisition tool for modern Android devices and hardened Linux systems," in
+*Proc. DFRWS EU*, 2026.
 
 [11] 504ensics Labs, "LiME — Linux Memory Extractor," source repository,
 `src/main.c`, `src/disk.c`, `src/tcp.c`. Accessed: Nov. 3, 2026. [Online].
@@ -672,17 +674,24 @@ Available: https://github.com/504ensicsLabs/LiME
 Accessed: Nov. 3, 2026. [Online]. Available:
 https://avd.aquasec.com/tracee/privilege-escalation/trc1021/
 
-[13] C. Gutierrez, E. H. Spafford, and S. Bagchi, "Deceptive memory systems,"
-Purdue CERIAS. **resolve**: venue, year and pages.
+[13] C. Gutierrez, E. H. Spafford, and S. Bagchi, "Deceptive memory systems:
+Countering anti-forensics with deception," Purdue University, CERIAS, 2016,
+poster. [Online]. Available:
+https://www.cerias.purdue.edu/assets/symposium/2016-posters/0C6-886.pdf
 
-[14] MAYAVI: a hardware deception engine. **resolve**: full citation.
+[14] P. Derasari, K. Gogineni, and G. Venkataramani, "MAYAVI: A
+cyber-deception hardware for memory load-stores," in *Proc. ACM Great Lakes
+Symposium on VLSI (GLSVLSI)*, 2023, pp. 563–568, doi:
+10.1145/3583781.3590272.
 
 [15] Microsoft, "AVML — Acquire Volatile Memory for Linux," source repository.
 Accessed: Nov. 3, 2026. [Online]. Available:
 https://github.com/microsoft/avml
 
-[16] "SoK: Anti-forensics evolution," in *Proc. DFRWS US*, 2026. **resolve**:
-author list and pages.
+[16] U. Okoye, R. Karim, A. R. Onik, and I. Baggili, "SoK: Anti-forensics
+evolution, platform coverage, and mobile residual evidence," *Forensic Science
+International: Digital Investigation*, vol. 57, art. 302127, 2026, doi:
+10.1016/j.fsidi.2026.302127.
 
 [17] S. Axelsson, "The base-rate fallacy and the difficulty of intrusion
 detection," *ACM Trans. Inf. Syst. Secur.*, vol. 3, no. 3, pp. 186–205, 2000,

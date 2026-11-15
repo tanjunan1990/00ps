@@ -17,7 +17,7 @@ not submitted.
 | Source code | `tw_main.c`, `tw_policy.h`, `tw_attrib.c`, `tw_canary.c`, `Makefile`, `tools/`, `tests/` | repository root | A | in tree |
 | Binaries | a `.ko` built for the named kernel, attached to a **GitHub Release**, labelled non-portable | Release, not git | A | not built |
 | User manual | [USER-MANUAL.md](USER-MANUAL.md) (export to PDF if required) | `docs/` | A | draft |
-| Report, Word + PDF | IEEE conference template, 6–10 pages including references | upload | B | [outline](REPORT-OUTLINE.md) only |
+| Report, Word + PDF | IEEE conference template, 6–10 pages including references | `report/` | B | draft built: 6 A4 pages, two-column, references resolved; needs the course template re-run |
 | References | ≥10, ≥70% journals/conferences | report | B | 12 planned, 9 peer-reviewed |
 | Video | 5–10 min, ≥1920×1080, subtitled, YouTube (unlisted allowed) | YouTube | B | [script](VIDEO-SCRIPT.md) only |
 | AI-use statement | signed by both members | upload | both | [draft](AI-USE-STATEMENT.md) |
