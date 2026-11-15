@@ -474,7 +474,7 @@ disables it. A module loaded *before* the sensor is never pre-armed; it is
 still caught by content, so its prefix remains real — the old leak window
 applies to that ordering only.
 
-#### 6.2 Path route: AVML
+#### 6.2 Path route: AVML and gcore
 
 The control is the same sensor with `keep_bytes=10000000000`, so the whole read
 passes through; the test uses the default 64 KiB window. Three paired runs:
@@ -494,6 +494,16 @@ The path response acts at read time, so it has no confirmation window and no
 dependence on the pre-arm. Three of three test runs contained the secret; three
 of three controls found it.
 
+`gcore` was not contained on its first run, and the reason is worth recording.
+It reads the target through `/proc/<pid>/task/<tid>/mem`, not
+`/proc/<pid>/mem`; the classifier parsed the process id and then saw a `task/`
+segment it did not know, so the descriptor was never bound and the secret
+survived. After adding the task alias to the classifier, the same run contained
+the secret at zero copies and the sensor recorded the bound descriptor
+(`poisoning reads on fd 11`). The general lesson is that a path classifier is
+only as good as its alias list, and the list was found by tracing the tool, not
+by reading its documentation.
+
 #### 6.3 Negative set
 
 With the sensor loaded, `ps`, `top`, a 64 MB `dd`, and a package reinstall were
@@ -504,9 +514,10 @@ assertions.
 
 #### 6.4 Pending
 
-`gcore` and `process_vm_readv`, the remaining path readers, ten repetitions per
-case, and a benchmark for overhead are not yet run. They are listed in the
-[outline](REPORT-OUTLINE.md); none is estimated here.
+`process_vm_readv`, ten repetitions per case, and a benchmark for overhead are
+not yet run. `process_vm_readv` and `ptrace` are recorded as detection-only
+routes; whether they can be deceived without breaking debuggers is an open
+question. None of these is estimated here.
 
 ### 7. Discussion and limitations
 

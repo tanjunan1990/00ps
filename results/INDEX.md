@@ -14,7 +14,7 @@ to deception routes; for detect-only routes it is `—`.
 | P-AVML | AVML | `/proc/kcore` | 1 | open record | 1 | — | pass-through control found 5 copies; see `2026-11-15-avml/` |
 | P-DD-DEVMEM | `dd` | `/dev/mem` | | | | | |
 | P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
-| P-GCORE | `gcore` | `/proc/<pid>/mem` | | | | | |
+| P-GCORE | `gcore` | `/proc/<pid>/task/<tid>/mem` + `pread64` | 2 | 1 | 1 | — | contained only after the task alias; see `2026-11-16-gcore/` |
 | P-PVM-READV | custom | `process_vm_readv` | | | | | detect-only |
 | P-FIXTURE-CANARY | fixture `mode=0` | `__kernel_write` | | | | | |
 | P-SWEEP | custom | `/proc/<pid>/*` | | | | | detect-only |

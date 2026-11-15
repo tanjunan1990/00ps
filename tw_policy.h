@@ -197,6 +197,27 @@ static inline enum tw_open_class tw_path_class(const char *path, s32 caller_tgid
 	if (tpid == caller_tgid)
 		return TW_OPEN_OTHER;
 
+	/* /proc/<pid>/task/<tid>/<file> reaches the same files through a
+	 * thread.  This is not cosmetic: gcore opens the mem file this way,
+	 * so without it the path response never binds the descriptor gcore
+	 * actually reads, and the secret survives. */
+	if (!strncmp(p, "task/", 5)) {
+		const char *q = p + 5;
+		long tid = 0;
+		int nd2 = 0;
+
+		while (*q >= '0' && *q <= '9' && nd2 < 7) {
+			tid = tid * 10 + (*q - '0');
+			q++;
+			nd2++;
+		}
+		if (!nd2 || *q != '/')
+			return TW_OPEN_OTHER;
+		if (tid == caller_tgid)
+			return TW_OPEN_OTHER;
+		p = q + 1;
+	}
+
 	if (!strcmp(p, "mem"))
 		return TW_OPEN_MEM_DEV;
 	if (!strncmp(p, "net/", 4))

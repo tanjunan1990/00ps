@@ -60,6 +60,7 @@
 #include <linux/fcntl.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+#include <linux/ptrace.h>
 
 /* The installed headers omit <linux/tainted.h> on 7.0, but struct module
  * carries the same bits as /proc/sys/kernel/tainted, and the numbering is the
@@ -1242,6 +1243,60 @@ static struct kprobe tw_kp_load_module = {
 /* Module boilerplate                                                  */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Trace-based routes: ptrace and process_vm_readv                     */
+/*                                                                     */
+/* Neither opens a path, so the path response cannot see them.  The    */
+/* position is detection only: poisoning ptrace would break every      */
+/* debugger, and process_vm_readv is the same act for a profiler.      */
+/* Recording the route is the honest response; whether it can be       */
+/* deceived safely is an open question and is stated as one.           */
+/* ------------------------------------------------------------------ */
+
+static bool tw_ptrace_armed, tw_pvm_armed;
+
+static int tw_pre_ptrace(struct kprobe *p, struct pt_regs *regs)
+{
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	long req = (long)sregs->di;
+	struct tw_attrib a;
+	struct tw_signals s;
+	struct tw_decision d;
+
+	if (req != PTRACE_PEEKDATA && req != PTRACE_PEEKTEXT &&
+	    req != PTRACE_POKEDATA && req != PTRACE_POKETEXT)
+		return 0;
+
+	tw_attrib_fill(&a, regs->ip);
+	memset(&s, 0, sizeof(s));
+	d = tw_policy_decide(&a, &s);
+	tw_record("ptrace", &a, &s, &d, 0);
+	return 0;
+}
+
+static struct kprobe tw_kp_ptrace = {
+	.symbol_name = "__x64_sys_ptrace",
+	.pre_handler = tw_pre_ptrace,
+};
+
+static int tw_pre_pvm_readv(struct kprobe *p, struct pt_regs *regs)
+{
+	struct tw_attrib a;
+	struct tw_signals s;
+	struct tw_decision d;
+
+	tw_attrib_fill(&a, regs->ip);
+	memset(&s, 0, sizeof(s));
+	d = tw_policy_decide(&a, &s);
+	tw_record("process_vm_readv", &a, &s, &d, 0);
+	return 0;
+}
+
+static struct kprobe tw_kp_pvm_readv = {
+	.symbol_name = "__x64_sys_process_vm_readv",
+	.pre_handler = tw_pre_pvm_readv,
+};
+
 static int __init tw_init(void)
 {
 	int ret;
@@ -1317,6 +1372,16 @@ static int __init tw_init(void)
 				      : "available but OFF (block_modules=0)");
 	}
 
+	/* Trace-based routes: detect only, optional, each reported. */
+	if (!register_kprobe(&tw_kp_ptrace))
+		tw_ptrace_armed = true;
+	else
+		pr_warn("tripwire: ptrace unprobeable -- ptrace reads are NOT recorded\n");
+	if (!register_kprobe(&tw_kp_pvm_readv))
+		tw_pvm_armed = true;
+	else
+		pr_warn("tripwire: process_vm_readv unprobeable -- that route is NOT recorded\n");
+
 	/* Capability manifest (Task 2 ruling).  A concealed sensor that failed
 	 * to arm looks exactly like a clean host, so what P1 armed is printed
 	 * rather than left to be inferred. */
@@ -1329,6 +1394,9 @@ static int __init tw_init(void)
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
+	pr_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (detect only)\n",
+		tw_ptrace_armed ? "armed" : "NOT ARMED",
+		tw_pvm_armed ? "armed" : "NOT ARMED");
 	pr_info("tripwire: read family: read pread64%s%s%s\n",
 		tw_readv_armed ? " readv" : "",
 		tw_preadv_armed ? " preadv" : "",
@@ -1349,6 +1417,10 @@ static void __exit tw_exit(void)
 		unregister_kprobe(&tw_kp_module);
 	if (tw_kwrite_armed)
 		unregister_kprobe(&tw_kp_kernel_write);
+	if (tw_pvm_armed)
+		unregister_kprobe(&tw_kp_pvm_readv);
+	if (tw_ptrace_armed)
+		unregister_kprobe(&tw_kp_ptrace);
 	if (tw_poison_armed) {
 		if (tw_preadv2_armed)
 			unregister_kretprobe(&tw_krp_preadv2);

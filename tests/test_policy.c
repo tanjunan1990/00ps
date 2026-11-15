@@ -134,6 +134,14 @@ static void test_path_class(void)
 	TW_CHECK(tw_path_class("/dev/mem", 1234) == TW_OPEN_MEM_DEV, "/dev/mem");
 	TW_CHECK(tw_path_class("/proc/kcore", 1234) == TW_OPEN_MEM_DEV, "/proc/kcore");
 	TW_CHECK(tw_path_class("/proc/9/mem", 1234) == TW_OPEN_MEM_DEV, "other proc mem");
+	TW_CHECK(tw_path_class("/proc/9/task/10/mem", 1234) == TW_OPEN_MEM_DEV,
+		 "mem through /task/<tid>");
+	TW_CHECK(tw_path_class("/proc/9/task/10/maps", 1234) == TW_OPEN_PROC_META,
+		 "meta through /task/<tid>");
+	TW_CHECK(tw_path_class("/proc/9/task/x/mem", 1234) == TW_OPEN_OTHER,
+		 "task segment must be numeric");
+	TW_CHECK(tw_path_class("/proc/1234/task/1234/mem", 1234) == TW_OPEN_OTHER,
+		 "own task mem is self");
 	TW_CHECK(tw_path_class("/proc/1234/mem", 1234) == TW_OPEN_OTHER,
 		 "reading its own mem is not acquisition");
 	TW_CHECK(tw_path_class("/proc/self/mem", 1234) == TW_OPEN_OTHER, "/proc/self");
