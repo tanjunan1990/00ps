@@ -106,7 +106,9 @@ Pass at load time: `sudo insmod tripwire_lkm.ko <param>=<value> ...`
 |---|---|---|
 | `poison` | `1` | `1` = the open succeeds and reads are junked; `0` = opens of the memory channels fail with `-EACCES` |
 | `keep_bytes` | `65536` | Bytes at the start of each poisoned file passed through untouched, so headers (ELF, LiME) stay valid |
-| `junk_random` | `0` | `0` = zeros (reads as unmapped pages); `1` = random bytes |
+| `junk_random` | `1` | `1` = random bytes (default; zeros can be elided by a collector, collapsing the dump); `0` = zeros |
+| `deceive` | `1` | `1` = rewrite a confirmed export and the actor's later exports; `0` = detect only |
+| `loud` | `0` | test only: print every record without the printk rate limiter |
 | `block_modules` | `1` | `1` = reject every later module load with `-EPERM` |
 
 Notes:
@@ -153,7 +155,7 @@ Expected: `kind=attempt`, `content=absent`, never `confirmed=1`.
 sudo bash tests/host/run.sh
 ```
 
-Nine cases, each stating its expectation before it looks and asserting against
+Ten cases (C1–C8, C6b, C9), each stating its expectation before it looks and asserting against
 the sensor's record. It exits non-zero if any case fails, and refuses to exit
 clean if no case ran.
 
@@ -175,6 +177,7 @@ auid=unset ses=4294967295 ns=...
 | `sig` | bitmask: `0x01` content, `0x02` boundary, `0x04` context, `0x08` stride |
 | `content` | `absent`, `present`, `unreadable`. `unreadable` is **not** `absent` |
 | `boundary` | an export primitive was entered |
+| `poisoned` | bytes rewritten in this export; `0` means passed through |
 | `ctx` | context hits and namespace bits; context never confirms |
 | `owner` | `vmlinux`, `module:<name>`, `self` or `unknown` |
 | `task` | `user`, `kthread`, `io_worker` or `user_worker`, with tgid and comm |
@@ -204,8 +207,14 @@ there. It is a fallback, not the intended posture.
   path. Relative paths, symlinks and bind mounts can evade classification.
 - The fd binding is keyed by `(tgid, fd)` in a 256-entry table; collisions can
   bind the wrong file, and an implicit close at process exit is not tracked.
-- The export hook is **detect-only**. A module that copies RAM and writes it out
-  is recorded, not deceived. That is P2/P3.
+- Export deception begins at the **first confirmation**. Pages a collector
+  exported before the canary page are real memory; every page after it is
+  rewritten. The leak window is the prefix of the dump, not the whole dump.
+- A collector exporting from a **workqueue** is detected but not contained: the
+  worker is not the actor, and marking it would corrupt unrelated writes.
+- With `digest=<alg>`, the collector hashes the buffer before `kernel_write`,
+  so a rewritten export disagrees with its sidecar. Compressed output cannot be
+  content-confirmed. Both are recorded gaps.
 - `kernel_sendmsg` is not hooked, so kernel-to-network acquisition is invisible.
 - No concealment: `lsmod`, `/sys/module`, `dmesg` and the kprobe list all show
   it, and the canary address is printed at load for the test fixture.

@@ -140,7 +140,7 @@ can fire, for the reason given.
 | Class | Route | Observed by | Response | Status |
 |---|---|---|---|---|
 | RAM | open + read of `/proc/kcore`, `/dev/mem`, `/dev/crash`, `/proc/<pid>/mem` | open/read hooks | deceive | delivered |
-| RAM | module reads pages, writes a file | canary + `kernel_write` | detect | delivered |
+| RAM | module reads pages, writes a file | canary + `kernel_write` | deceive (from first confirmation) | delivered |
 | RAM | same, with deception before the collector's digest | page-copy primitive | deceive | planned (P3) |
 | RAM | module to network (`kernel_sendmsg`) | export hook | detect | planned (P3, detect only) |
 | RAM | eBPF (LEMON) | `bpf()` program load + map creation | detect attempt | planned (stretch) |
@@ -278,6 +278,20 @@ Deception is gated behind a confirmed classification and a per-route kill
 switch. Detect-only is a first-class mode, not a debug flag. If the
 classification is not confirmed, the bytes pass through untouched and the
 record says why.
+
+**Implemented and measured, 2026-11-15.** A confirmation marks the exporting
+task, and the actor's later exports are rewritten too — otherwise a dump would
+lose only the page that carried the marker. The mark is time-bounded and
+applies to user tasks only; a workqueue collector is detected but not
+contained. Against LiME on `7.0.0-1014-gcp`, secret allocated after the sensor:
+`deceive=0` left 16 copies in the image, `deceive=1` left 0, at identical size
+(8,586,055,872 bytes). Secret allocated *before* the sensor: 1 copy survived.
+
+That last number is the boundary, and it is not a defect in the response.
+Confirmation is retrospective: pages exported before the marker page are real,
+so the leak window is the prefix of the dump, not the whole dump. Planting the
+marker earlier, or in several pages, is the mitigation and is future work. The
+report states this beside the containment result, not in a footnote.
 
 ---
 

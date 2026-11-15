@@ -134,10 +134,10 @@ module_param(keep_bytes, ulong, 0644);
 MODULE_PARM_DESC(keep_bytes,
 		 "bytes per poisoned fd passed through unmodified before junk (default 65536)");
 
-static bool junk_random = false;
+static bool junk_random = true;
 module_param(junk_random, bool, 0644);
 MODULE_PARM_DESC(junk_random,
-		 "1 = junk is random bytes (looks like smear); 0 = zeros (default, looks unmapped)");
+		 "1 = random bytes (default; some collectors elide all-zero blocks); 0 = zeros");
 /* Test-only: bypass the printk rate limiter.  The limiter is correct for a
  * deployment and wrong for a harness that counts records, because a chunked
  * export can spend the whole 10-per-5-seconds budget before the record the

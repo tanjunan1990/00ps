@@ -401,16 +401,56 @@ named kernel matrix, not "Linux".
 
 ### 6. Evaluation
 
-*Placeholder. The protocol is fixed in [REPORT-OUTLINE.md](REPORT-OUTLINE.md)
-and the run schema in [results/README.md](../results/README.md); the numbers
-and both tables are written after the evaluation, from
-[results/INDEX.md](../results/INDEX.md).*
+The protocol: repeated runs per case, randomised order, fresh state, on the
+named kernel; ground truth is the fixture and a planted secret, never the alert;
+every positive case has a control run; the negative set is ordinary
+administration, and its false positives are reported rather than suppressed.
+This section reports the first completed route. The remaining rows are marked
+as pending rather than estimated.
 
-The protocol: ten runs per case, randomised order, fresh state, on the named
-kernel; ground truth is the fixture and a planted 64-byte secret, never the
-alert; every positive case has a control run with the sensor disabled; the
-negative set is ordinary administration, and its false positives are reported
-rather than suppressed.
+#### 6.1 Export route: LiME to a file
+
+LiME was built from source on the target kernel (`7.0.0-1014-gcp`) and run
+with `format=lime`, defaults otherwise. The secret was a random 24-byte token,
+present both in page cache and in a sleeping process. Each dump was
+8,586,055,872 bytes. A copy in the image is the ground truth; the sensor's
+record is not.
+
+| Run | Sensor | Response | Secret allocated | Copies in image |
+|---|---|---|---|---|
+| control | not loaded | — | before dump | 14 |
+| A | loaded | `deceive=0` | after sensor load | 16 |
+| B | loaded | `deceive=1` | after sensor load | **0** |
+| C | loaded | `deceive=1` | before sensor load | 1 |
+
+The comparison that carries the claim is **A against B**: the same sensor, the
+same collector, the same kernel, the same dump size, and the only difference is
+the response. The control run shows the secret is findable at all, so the zero
+in B is not a broken collector. In B the sensor's record reports the first
+confirmed export and the rewritten length:
+
+```
+tripwire: kernel_write [success] confirmed=1 kind=success sig=0x03
+content=present boundary=1 ... poisoned=4096
+```
+
+The dump took 45 s with the response off and 57 s with it on — a 27% increase
+on this host, reported as an observation, not as the overhead result.
+
+**Run C bounds the claim.** With the secret allocated before the sensor, its
+page sits at a lower frame than the canary, LiME reaches it before the first
+confirmation, and one copy survives. The correct statement is that deception
+begins at the first confirmation: the pages before the marker are real, and
+every page after it is rewritten. Planting the marker earlier, or in several
+pages, is the mitigation and is not claimed here.
+
+#### 6.2 Pending
+
+AVML and the other path-based readers, `gcore`, `process_vm_readv`, the
+fixture's remaining cases, the negative set, ten repetitions per case, and the
+overhead benchmark are not yet run. They are listed in the
+[outline](REPORT-OUTLINE.md) and the numbers will come from `results/`; none is
+estimated in this draft.
 
 ---
 
@@ -418,6 +458,12 @@ rather than suppressed.
 
 The claim this paper makes is deliberately narrow, and the limits are part of
 it rather than an appendix.
+
+**The first pages of a dump are real.** Confirmation is retrospective: the
+sensor knows the export is host memory only when it sees the marker, and by
+then the collector has already written the pages before it. The leak window is
+that prefix, not the whole image. Against LiME with a secret placed before the
+sensor it was measurable; with the secret placed after it, it was zero.
 
 **A validation-aware examiner defeats the deception.** If the examiner writes a
 unique string into memory, acquires, and searches the image, the string is
