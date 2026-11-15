@@ -18,8 +18,21 @@ unverified detail.
 
 ### Abstract
 
-*Placeholder. Write last, from the frozen numbers. Skeleton in
-[REPORT-OUTLINE.md](REPORT-OUTLINE.md).*
+Live memory is the most perishable evidence on a running Linux host, and
+in-guest acquisition is how it is usually taken. Existing detection either
+watches interfaces the strongest collectors never touch, or blocks them and
+reveals itself. We present Volatile Tripwire, a loadable kernel module that
+treats acquisition as a set of routes rather than a list of tools, confirms it
+with a random marker planted in kernel memory, and, for the covered routes,
+lets the acquisition succeed while replacing the exported bytes with data the
+collector believes. The response is armed before a module's own init when that
+module is tainted out-of-tree, and otherwise on content confirmation. On
+`7.0.0-1014-gcp`, against LiME in three paired runs, the response off left 3–5
+copies of a planted 24-byte secret in the image and the response on left zero,
+at identical image size; AVML showed 4 versus 0. The limits are stated beside
+the claim: a module resident before the sensor keeps a real prefix, a
+validation-aware examiner can detect the tampering, and DMA and hypervisor reads
+are below the sensor.
 
 ---
 
@@ -461,15 +474,39 @@ disables it. A module loaded *before* the sensor is never pre-armed; it is
 still caught by content, so its prefix remains real — the old leak window
 applies to that ordering only.
 
-#### 6.2 Pending
+#### 6.2 Path route: AVML
 
-AVML and the other path-based readers, `gcore`, `process_vm_readv`, the
-fixture's remaining cases, the negative set, ten repetitions per case, and the
-overhead benchmark are not yet run. They are listed in the
-[outline](REPORT-OUTLINE.md) and the numbers will come from `results/`; none is
-estimated in this draft.
+The control is the same sensor with `keep_bytes=10000000000`, so the whole read
+passes through; the test uses the default 64 KiB window. Three paired runs:
 
----
+| Pair | Control copies | Test copies | Control size | Test size |
+|---|---|---|---|---|
+| 1 | 4 | 0 | 8,535,511,040 | 8,586,072,192 |
+| 2 | 4 | 0 | 8,535,511,040 | 8,586,072,192 |
+| 3 | 4 | 0 | 8,535,511,040 | 8,586,072,192 |
+
+The control is consistently about 50 MB smaller. That is expected: AVML elides
+all-zero blocks, and real memory has zero pages while the random junk does not.
+The "same size" invariant holds for LiME; it does not hold for a collector that
+elides zeros, and the report does not generalise it.
+
+The path response acts at read time, so it has no confirmation window and no
+dependence on the pre-arm. Three of three test runs contained the secret; three
+of three controls found it.
+
+#### 6.3 Negative set
+
+With the sensor loaded, `ps`, `top`, a 64 MB `dd`, and a package reinstall were
+run. The sensor produced zero confirmations and zero `kernel_write` successes,
+`dmesg` contained no oops, BUG or warning, and the module unloaded cleanly. The
+full case matrix, including the chunked and containment cases, passed 33 of 33
+assertions.
+
+#### 6.4 Pending
+
+`gcore` and `process_vm_readv`, the remaining path readers, ten repetitions per
+case, and a benchmark for overhead are not yet run. They are listed in the
+[outline](REPORT-OUTLINE.md); none is estimated here.
 
 ### 7. Discussion and limitations
 
@@ -531,16 +568,18 @@ an investigation one is not party to.
 
 ### 8. Conclusion
 
-*Placeholder — three sentences, written last.*
-
 This paper presented a kernel-level approach to preventing successful volatile
-memory acquisition: acquisition is allowed to complete, the exported bytes are
-replaced at the page-copy primitive so the collector's own integrity check
-passes, and the attempt is attributed and recorded. Against `<tools>` on
-`<kernel>`, the module detected `<n>/<m>` and contained `<n>/<m>` runs, with the
-control run confirming that the containment was caused by the sensor. The
-approach is bounded by what in-guest observation can see, and the paper states
-those bounds rather than claiming universal coverage.
+memory acquisition: the acquisition is allowed to complete, the exported bytes
+are replaced by the sensor, and the attempt is attributed and recorded. Against
+LiME on `7.0.0-1014-gcp`, three paired runs contained every run with the
+response on and none with it off; AVML gave the same directional result on the
+path route. The result is narrow, repeatable and bounded by what in-guest
+observation can see, and those bounds are stated rather than deferred.
+
+Three things remain open and are named as future work: a module resident before
+the sensor keeps a real prefix, descriptor duplication and path aliasing still
+escape the binding, and eBPF acquisition is detected only where the program load
+is visible.
 
 ---
 
