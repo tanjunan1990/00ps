@@ -504,7 +504,23 @@ the secret at zero copies and the sensor recorded the bound descriptor
 only as good as its alias list, and the list was found by tracing the tool, not
 by reading its documentation.
 
-#### 6.3 Negative set
+#### 6.3 Cost
+
+Three workloads, three warm runs each, medians:
+
+| Workload | Sensor off | Sensor on | Delta |
+|---|---|---|---|
+| open+read 81,673 files | 1,914 ms | 2,096 ms | **+9.5%** |
+| write 512 MiB | 3,252 ms | 3,301 ms | +1.5% |
+| CPU loop | 2,450 ms | 2,460 ms | +0.4% |
+
+The open-heavy case misses the 5% target set before measurement. The cost is
+the per-open path classification that the response depends on; the write and
+CPU workloads are inside the target. The number is reported as a failed target
+rather than explained away, and the optimization (a cheaper pre-filter before
+the path copy) is future work.
+
+#### 6.4 Negative set
 
 With the sensor loaded, `ps`, `top`, a 64 MB `dd`, and a package reinstall were
 run. The sensor produced zero confirmations and zero `kernel_write` successes,
@@ -512,7 +528,7 @@ run. The sensor produced zero confirmations and zero `kernel_write` successes,
 full case matrix, including the chunked and containment cases, passed 33 of 33
 assertions.
 
-#### 6.4 Pending
+#### 6.5 Pending
 
 `process_vm_readv`, ten repetitions per case, and a benchmark for overhead are
 not yet run. `process_vm_readv` and `ptrace` are recorded as detection-only
