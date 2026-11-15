@@ -15,7 +15,7 @@ not submitted.
 |---|---|---|---|---|
 | Proposal, by 27 Sep | `Volatile_Tripwire_Project_Proposal.docx` | [history/](history/README.md) | — | **confirm it was submitted** |
 | Source code | `tw_main.c`, `tw_policy.h`, `tw_attrib.c`, `tw_canary.c`, `Makefile`, `tools/`, `tests/` | repository root | A | in tree |
-| Binaries | a `.ko` built for the named kernel, attached to a **GitHub Release**, labelled non-portable | Release, not git | A | not built |
+| Binaries | a `.ko` built for the named kernel, attached to a **GitHub Release**, labelled non-portable | [v0.4.0](https://github.com/tanjunan1990/vestige/releases/tag/v0.4.0) | A | published (7.0.0-1014-gcp only) |
 | User manual | [USER-MANUAL.md](USER-MANUAL.md) (export to PDF if required) | `docs/` | A | draft |
 | Report, Word + PDF | IEEE conference template, 6–10 pages including references | `report/` | B | draft built: 6 A4 pages, two-column, references resolved; needs the course template re-run |
 | References | ≥10, ≥70% journals/conferences | report | B | 12 planned, 9 peer-reviewed |

@@ -5,6 +5,18 @@
 unlicensed music. Record in a lab VM or an EC2 instance you own; blur hostnames
 and public IPs.
 
+**Getting the footage.** One command produces the control-and-test take with the
+numbers on screen:
+
+```sh
+sudo bash tests/host/demo.sh          # prints control 6 copies, test 0
+KEEP=1 sudo bash tests/host/demo.sh   # keeps the two images if you want to show them
+```
+
+It asserts the four facts the segment claims: control has the secret, test does
+not, sizes match, both headers are `EMiL`. If it exits non-zero, do not record
+the segment as a success.
+
 The video has one job: show the claim **and** the control that makes it causal.
 Everything else is supporting.
 
@@ -123,11 +135,13 @@ sensor, and the evaluation counts these as false positives."
 **Visual:** the evaluation table, one row per tool, columns detection and
 containment. Numbers from `results/`, not from memory.
 
-**Voice:** "Across the covered routes: detection in `<n>` of `<m>` runs,
-containment in `<n>` of `<m>`, p95 latency `<x>` milliseconds, overhead
-`<y>` percent. The rows that failed are on screen too. Compressed LiME is one
-of them: its pages are deflated before they cross the boundary, so the canary
-cannot confirm it, and it is recorded as an attempt."
+**Voice:** "Across the covered routes: LiME was contained in three of three
+paired runs and AVML in three of three; the controls found the planted secret
+every time. Overhead is nine and a half percent on an open-heavy workload, one
+and a half percent on writes, and under one percent on CPU — the open-heavy
+number misses our own five percent target and is reported as a miss.
+Compressed LiME is recorded as an attempt, not a success: its pages are
+deflated before they cross the boundary, so the canary cannot confirm them."
 
 ### 7:00–8:00 — Limits
 

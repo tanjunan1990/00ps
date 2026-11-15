@@ -11,6 +11,21 @@ still the right order; they now have dates, owners and a cut line.
 
 ---
 
+## Status, 2026-11-16
+
+| Phase | State |
+|---|---|
+| P0 freeze and consolidate | **done** — one repo, docs committed, v0.5 archived, pushed |
+| P1 merge and build | **done** — readv family, task-mem alias, builds on the host |
+| P2 path routes | **done for AVML and gcore** — 3/3 AVML, gcore contained after the alias fix |
+| P3 export route | **done** — pre-arm, header-preserving rewrite, 3/3 LiME, control runs |
+| P4 concealment | **no-go**, provisional (2026-11-16) |
+| P5 evaluation | **partial** — 3 paired runs per tool, overhead measured; ten-repetition matrix not run |
+| P6 deliverables | report built (6 pp A4), manual drafted, video script ready; template and recording outstanding |
+
+The date-based phases below are kept for the plan's logic; the state above is
+what is actually true.
+
 ## Ground rules
 
 1. **One repository, one spine.** `ja-poc` becomes the deliverable repository.

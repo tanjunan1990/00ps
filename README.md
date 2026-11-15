@@ -43,7 +43,10 @@ is §5 of the [final design](docs/superpowers/specs/2026-11-03-final-design.md).
 ## Build
 
 The deliverable is source, not a prebuilt `.ko`: Linux refuses a module whose
-`vermagic` does not match the running kernel. Build on the target.
+`vermagic` does not match the running kernel. Build on the target. A convenience
+build for `7.0.0-1014-gcp` is attached to the
+[v0.4.0 release](https://github.com/tanjunan1990/vestige/releases/tag/v0.4.0);
+it loads only on that kernel and is labelled as such.
 
 ```sh
 sudo apt-get install -y "linux-headers-$(uname -r)" build-essential
