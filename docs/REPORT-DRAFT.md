@@ -334,7 +334,7 @@ Generated from the source at submission; the table below is the current set.]*
 |---|---|---|---|
 | `do_sys_openat2` (fallback: `__x64_sys_openat`, `__x64_sys_open`) | kprobe + kretprobe | classify and bind | implemented |
 | `__x64_sys_read`, `__x64_sys_pread64` | kretprobe | rewrite the caller's buffer | implemented |
-| `__x64_sys_readv`, `preadv`, `preadv2` | kretprobe | rewrite iovecs | in merge |
+| `__x64_sys_readv`, `preadv`, `preadv2` | kretprobe | rewrite iovecs | implemented |
 | `__x64_sys_close`, `__fput` | kprobe | release the binding | implemented / in merge |
 | `kernel_write` (fallback `__kernel_write`) | kprobe | export-boundary observation | implemented, detect-only |
 | page-copy primitive | kprobe | export deception | planned |

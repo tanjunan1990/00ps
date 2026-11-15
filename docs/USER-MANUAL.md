@@ -155,7 +155,7 @@ Expected: `kind=attempt`, `content=absent`, never `confirmed=1`.
 sudo bash tests/host/run.sh
 ```
 
-Ten cases (C1–C8, C6b, C9), each stating its expectation before it looks and asserting against
+Eleven cases (C1–C8, C6b, C9, C10), each stating its expectation before it looks and asserting against
 the sensor's record. It exits non-zero if any case fails, and refuses to exit
 clean if no case ran.
 
@@ -201,8 +201,10 @@ there. It is a fallback, not the intended posture.
 
 ## 9. Known limitations (this version)
 
-- Poisoning covers `read` and `pread64` only. `readv`, `preadv`, `splice`,
-  `sendfile`, `mmap`, `dup` and inherited descriptors are not covered yet.
+- Poisoning covers `read`, `pread64`, `readv`, `preadv` and `preadv2`.
+  `splice`, `sendfile`, `mmap`, `dup` and inherited descriptors are not covered
+  yet: the binding is keyed on `(tgid, fd)`, so a duplicated descriptor escapes
+  it, and path matching is still on the string the caller passed.
 - Channels are matched by the path string the caller passed, not the resolved
   path. Relative paths, symlinks and bind mounts can evade classification.
 - The fd binding is keyed by `(tgid, fd)` in a 256-entry table; collisions can

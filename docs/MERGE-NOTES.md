@@ -1,6 +1,8 @@
 # Merge notes — v0.5 read-path mechanics into the spine
 
-**Status:** plan for P1, 2026-11-03. Nothing here is implemented yet.
+**Status:** plan for P1, 2026-11-03; readv/preadv/preadv2 ported 2026-11-15
+(commit `56963fc`, matrix C10). The `struct file` binding, `d_path` and
+`splice`/`sendfile` items remain outstanding.
 **Sources:** `archive/wf-v0.5/tripwire_lkm.c` (branch `archive/wf-v0.5`) and
 `ja-poc/tw_main.c`, `tw_policy.h`.
 
