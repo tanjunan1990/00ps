@@ -468,4 +468,22 @@ static inline bool tw_policy_deny_open(enum tw_open_class cls, bool poison_mode,
 	return !poison_mode;   /* block mode denies; poison mode lets it through */
 }
 
+/*
+ * §4 — the bypass response. Two routes read a channel without ever filling a
+ * user buffer: mmap() installs page tables that point at the channel's own
+ * pages, and splice()/sendfile()/copy_file_range() move pages inside the
+ * kernel. The path response poisons reads by overwriting the caller's buffer;
+ * with no buffer, there is nothing to overwrite. Refusing the call is the
+ * only response that is honest about what the sensor can do.
+ *
+ * The decision is here like every other: the observation layer may know which
+ * fds are bound, but it does not get to say what that means. An unbound fd is
+ * an ordinary file — refusing it would break every mmap and splice on the
+ * host, which is why the rule is about the channel, not about the syscall.
+ */
+static inline bool tw_policy_deny_redirect(bool fd_is_bound)
+{
+	return fd_is_bound;
+}
+
 #endif /* TW_POLICY_H */

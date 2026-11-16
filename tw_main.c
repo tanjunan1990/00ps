@@ -915,6 +915,152 @@ err_read:
 }
 
 /* ------------------------------------------------------------------ */
+/* Bypass guard -- mapping and kernel-side copy of a bound channel     */
+/*                                                                     */
+/* The path response works by poisoning the buffer a read() fills. Two */
+/* routes reach the same pages without ever filling one:                */
+/*                                                                     */
+/*   mmap()                 installs page tables that point at the      */
+/*                          channel's pages. There is no per-read      */
+/*                          buffer; the process gets real pages on the */
+/*                          first touch.                               */
+/*   splice()/sendfile()/   move pages inside the kernel. No user      */
+/*   copy_file_range()      buffer exists at any point.                */
+/*                                                                     */
+/* For an fd the open hook already bound, the response is to refuse    */
+/* the call with -EACCES. The check is on the fd, not on the syscall:  */
+/* an unbound fd is an ordinary file, and refusing it would break      */
+/* every mmap and splice on the host.                                  */
+/*                                                                     */
+/* These hooks read the bindings the poison engine creates, so they    */
+/* are armed only when poison mode armed. Each is optional and is      */
+/* named in the manifest (§4 rule 2): a route whose hook failed to     */
+/* arm is a route that is open, and the record has to say so.          */
+/* ------------------------------------------------------------------ */
+
+static bool tw_mmap_armed, tw_splice_armed, tw_sendfile_armed,
+	    tw_copyrange_armed;
+
+/* Entered instead of the real syscall when we divert. Each syscall's own
+ * argument registers are present and none of them is used: only the return
+ * value matters. */
+static long deny_redirect_ret(void)
+{
+	return -EACCES;
+}
+NOKPROBE_SYMBOL(deny_redirect_ret);
+
+/* Shared tail: record the refusal, then divert. `route` is the label the
+ * record carries, so a dump of dmesg names the syscall that was refused. */
+static int tw_deny_redirect(struct pt_regs *regs, const char *route)
+{
+	struct tw_attrib  a;
+	struct tw_signals s;
+	struct tw_decision d;
+
+	tw_attrib_fill(&a, regs->ip);
+	memset(&s, 0, sizeof(s));
+	d = tw_policy_decide(&a, &s);
+	tw_record(route, &a, &s, &d, 0);
+
+	if (!tw_policy_deny_redirect(true))
+		return 0;
+
+	regs->ip = (unsigned long)deny_redirect_ret;
+	return 1;
+}
+
+/* mmap(addr, len, prot, flags, fd, offset) -- fd is the 5th argument (r8). */
+static int tw_pre_mmap(struct kprobe *p, struct pt_regs *regs)
+{
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	int fd = (int)sregs->r8;
+
+	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+		return 0;
+	return tw_deny_redirect(regs, "mmap");
+}
+
+/* splice(fd_in, off_in, fd_out, off_out, len, flags) -- source is arg 1. */
+static int tw_pre_splice(struct kprobe *p, struct pt_regs *regs)
+{
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	int fd = (int)sregs->di;
+
+	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+		return 0;
+	return tw_deny_redirect(regs, "splice");
+}
+
+/* sendfile64(out_fd, in_fd, offset, count) -- source is arg 2 (rsi). */
+static int tw_pre_sendfile(struct kprobe *p, struct pt_regs *regs)
+{
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	int fd = (int)sregs->si;
+
+	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+		return 0;
+	return tw_deny_redirect(regs, "sendfile");
+}
+
+/* copy_file_range(fd_in, off_in, fd_out, off_out, len, flags) -- arg 1. */
+static int tw_pre_copy_file_range(struct kprobe *p, struct pt_regs *regs)
+{
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	int fd = (int)sregs->di;
+
+	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+		return 0;
+	return tw_deny_redirect(regs, "copy_file_range");
+}
+
+static struct kprobe tw_kp_mmap = {
+	.symbol_name = "__x64_sys_mmap",
+	.pre_handler = tw_pre_mmap,
+};
+
+static struct kprobe tw_kp_splice = {
+	.symbol_name = "__x64_sys_splice",
+	.pre_handler = tw_pre_splice,
+};
+
+static struct kprobe tw_kp_sendfile = {
+	.symbol_name = "__x64_sys_sendfile64",
+	.pre_handler = tw_pre_sendfile,
+};
+
+static struct kprobe tw_kp_copy_file_range = {
+	.symbol_name = "__x64_sys_copy_file_range",
+	.pre_handler = tw_pre_copy_file_range,
+};
+
+/* Arm the four bypass hooks. Each is optional and each failure is reported
+ * with the route it leaves open; none of them is allowed to take the module
+ * down, for the same reason the export boundary is not. */
+static void tw_arm_redirects(void)
+{
+	if (!register_kprobe(&tw_kp_mmap))
+		tw_mmap_armed = true;
+	else
+		pr_warn("tripwire: mmap unprobeable -- mmap of a bound channel is NOT refused\n");
+
+	if (!register_kprobe(&tw_kp_splice))
+		tw_splice_armed = true;
+	else
+		pr_warn("tripwire: splice unprobeable -- splice off a bound channel is NOT refused\n");
+
+	if (!register_kprobe(&tw_kp_sendfile))
+		tw_sendfile_armed = true;
+	else
+		pr_warn("tripwire: sendfile unprobeable -- sendfile off a bound channel is NOT refused\n");
+
+	if (!register_kprobe(&tw_kp_copy_file_range))
+		tw_copyrange_armed = true;
+	else
+		pr_warn("tripwire: copy_file_range unprobeable -- that route is NOT refused\n");
+}
+
+/* ------------------------------------------------------------------ */
 /* §7, observation half -- the export boundary                         */
 /*                                                                     */
 /* The boundary is the function every kernel-space write-to-file        */
@@ -1338,6 +1484,12 @@ static int __init tw_init(void)
 		}
 	}
 
+	/* The bypass guard reads the bindings the poison engine creates, so it
+	 * is armed only when those exist.  In block mode the open itself is
+	 * refused and there is no fd to map or splice. */
+	if (poison && tw_poison_armed)
+		tw_arm_redirects();
+
 	/* The export boundary. OPTIONAL, and deliberately so: it is the only
 	 * hook that can confirm in P1, but taking the whole sensor down when
 	 * one symbol is unprobeable would trade a partial sensor for none.
@@ -1409,6 +1561,12 @@ static int __init tw_init(void)
 		tw_readv_armed ? " readv" : "",
 		tw_preadv_armed ? " preadv" : "",
 		tw_preadv2_armed ? " preadv2" : "");
+	pr_info("tripwire: bypass guard (refuse on a bound fd): mmap %s, "
+		"splice %s, sendfile %s, copy_file_range %s\n",
+		tw_mmap_armed ? "armed" : "NOT ARMED",
+		tw_splice_armed ? "armed" : "NOT ARMED",
+		tw_sendfile_armed ? "armed" : "NOT ARMED",
+		tw_copyrange_armed ? "armed" : "NOT ARMED");
 	pr_info("tripwire: export response: %s\n",
 		deceive ? "DECEIVE (confirmed actor, random bytes)"
 			: "DETECT ONLY (deceive=0)");
@@ -1429,6 +1587,14 @@ static void __exit tw_exit(void)
 		unregister_kprobe(&tw_kp_pvm_readv);
 	if (tw_ptrace_armed)
 		unregister_kprobe(&tw_kp_ptrace);
+	if (tw_copyrange_armed)
+		unregister_kprobe(&tw_kp_copy_file_range);
+	if (tw_sendfile_armed)
+		unregister_kprobe(&tw_kp_sendfile);
+	if (tw_splice_armed)
+		unregister_kprobe(&tw_kp_splice);
+	if (tw_mmap_armed)
+		unregister_kprobe(&tw_kp_mmap);
 	if (tw_poison_armed) {
 		if (tw_preadv2_armed)
 			unregister_kretprobe(&tw_krp_preadv2);

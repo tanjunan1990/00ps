@@ -164,6 +164,17 @@ static void test_context_bits(void)
 	TW_CHECK(tw_context_bits(0, 0x07) == TW_NS_NET, "three net tables is not");
 }
 
+/* A mapping or a kernel-side copy of a channel the open hook already bound
+ * has no buffer to poison, so it is refused. The rule is about the channel,
+ * not the syscall: an unbound fd is an ordinary file. */
+static void test_deny_redirect(void)
+{
+	TW_CHECK(tw_policy_deny_redirect(true),
+		 "a mapping or splice of a bound channel is refused");
+	TW_CHECK(!tw_policy_deny_redirect(false),
+		 "an unbound fd is an ordinary file and is not refused");
+}
+
 static u8 fixed_canary[TW_CANARY_LEN];
 
 static void canary_fixture(void)
@@ -327,6 +338,7 @@ int main(void)
 	test_unknown_owner_does_not_suppress_content();
 	test_path_class();
 	test_context_bits();
+	test_deny_redirect();
 	test_canary_found_whole();
 	test_canary_split_across_two_buffers();
 	test_canary_split_across_many_small_buffers();
