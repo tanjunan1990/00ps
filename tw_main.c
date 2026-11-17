@@ -60,6 +60,9 @@
 #include <linux/fcntl.h>
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+#include <linux/fs.h>
+#include <linux/fdtable.h>
+#include <linux/rcupdate.h>
 #include <linux/ptrace.h>
 
 /* The installed headers omit <linux/tainted.h> on 7.0, but struct module
@@ -126,11 +129,21 @@ struct open_how_ {
 };
 
 /* ------------------------------------------------------------------ */
-/* Poisoned-fd bookkeeping                                             */
+/* Poisoned-channel bookkeeping                                        */
 /*                                                                     */
 /* The open hook runs BEFORE the kernel assigns an fd, so poisoning is */
 /* two-stage: at open ENTRY we mark the tgid "pending", at open RETURN */
-/* (kretprobe) we bind the fresh fd.  Reads on bound fds get junk.     */
+/* (kretprobe) we bind the file the fresh fd points at.                */
+/*                                                                     */
+/* The binding is keyed by the open file, not by (tgid, fd).  fork()   */
+/* copies the fd table, so a child holds the same file under a new     */
+/* tgid: keyed by process, the child was invisible and its reads were  */
+/* real.  Keyed by the file, a child, a dup, and an fd passed over a   */
+/* unix socket are all the same binding.                               */
+/*                                                                     */
+/* No reference is taken.  An entry is a hint: it matches only the     */
+/* same file address and the same inode, so a freed-and-reused address */
+/* that now belongs to an ordinary file does not match.                */
 /* ------------------------------------------------------------------ */
 
 static bool poison = true;
@@ -161,15 +174,40 @@ module_param(loud, bool, 0644);
 MODULE_PARM_DESC(loud, "1 = print every record without rate limiting (test only)");
 
 
+/* Resolve an fd to its struct file.  Walks current->files inline rather
+ * than calling fget(): fget() is not exported to modules, and this path must
+ * not take a reference -- the binding is a hint about a file, not a hold. */
+static struct file *tw_fd_file(int fd)
+{
+	struct files_struct *files = current->files;
+	struct fdtable *fdt;
+	struct file *file = NULL;
+
+	if (!files || fd < 0)
+		return NULL;
+
+	rcu_read_lock();
+	fdt = files_fdtable(files);
+	if (fd < fdt->max_fds)
+		file = rcu_dereference_raw(fdt->fd[fd]);
+	rcu_read_unlock();
+	return file;
+}
+
 #define PEND_SLOTS    64
 #define POISON_SLOTS  256
 
 struct pend_entry   { pid_t tgid; u8 set; };
-struct poison_entry { pid_t tgid; int fd; u64 seen; };
+struct poison_entry { struct file *file; const struct inode *inode; u64 seen; };
 
 static struct pend_entry   pends[PEND_SLOTS];
 static struct poison_entry poisons[POISON_SLOTS];
 static DEFINE_SPINLOCK(poison_lock);
+
+static struct poison_entry *tw_poison_slot(struct file *file)
+{
+	return &poisons[((unsigned long)file >> 5) % POISON_SLOTS];
+}
 
 static void poison_mark_pending(pid_t tgid)
 {
@@ -197,58 +235,58 @@ static bool poison_take_pending(pid_t tgid)
 	return was;
 }
 
-static void poison_add_fd(pid_t tgid, int fd)
+/* Bind the file behind a channel fd.  Called at open return, where the fd
+ * exists and the file behind it can be resolved. */
+static void poison_add(struct file *file)
 {
 	unsigned long flags;
-	struct poison_entry *e = &poisons[((u32)tgid ^ (u32)fd) % POISON_SLOTS];
+	struct poison_entry *e;
 
+	if (!file)
+		return;
+	e = tw_poison_slot(file);
 	spin_lock_irqsave(&poison_lock, flags);
-	e->tgid = tgid;
-	e->fd = fd;
-	e->seen = 0;
+	e->file  = file;
+	e->inode = file->f_inode;
+	e->seen  = 0;
 	spin_unlock_irqrestore(&poison_lock, flags);
 }
 
-static bool poison_has_fd(pid_t tgid, int fd)
+static bool poison_is_channel(struct file *file)
 {
 	unsigned long flags;
-	struct poison_entry *e = &poisons[((u32)tgid ^ (u32)fd) % POISON_SLOTS];
+	struct poison_entry *e;
 	bool found;
 
+	if (!file)
+		return false;
+	e = tw_poison_slot(file);
 	spin_lock_irqsave(&poison_lock, flags);
-	found = (e->tgid == tgid && e->fd == fd);
+	found = (e->file == file && e->inode == file->f_inode);
 	spin_unlock_irqrestore(&poison_lock, flags);
 	return found;
 }
 
-/* Advance the fd's read offset and return the offset this read started
- * at.  Assumes sequential reads (true for acquisition tools walking a
- * memory image linearly).  If the entry was evicted, return U64_MAX so
- * the read is junked in full -- safe default. */
-static u64 poison_bump(pid_t tgid, int fd, u64 n)
+/* Advance the file's read offset and return the offset this read started at.
+ * Sequential reads are assumed (true of a tool walking an image linearly).
+ * An evicted entry returns U64_MAX, so the read is junked in full -- the
+ * safe direction to fail. */
+static u64 poison_bump(struct file *file, u64 n)
 {
 	unsigned long flags;
-	struct poison_entry *e = &poisons[((u32)tgid ^ (u32)fd) % POISON_SLOTS];
+	struct poison_entry *e;
 	u64 start = U64_MAX;
 
+	if (!file)
+		return start;
+	e = tw_poison_slot(file);
 	spin_lock_irqsave(&poison_lock, flags);
-	if (e->tgid == tgid && e->fd == fd) {
+	if (e->file == file && e->inode == file->f_inode) {
 		start = e->seen;
 		e->seen += n;
 	}
 	spin_unlock_irqrestore(&poison_lock, flags);
 	return start;
-}
-
-static void poison_del_fd(pid_t tgid, int fd)
-{
-	unsigned long flags;
-	struct poison_entry *e = &poisons[((u32)tgid ^ (u32)fd) % POISON_SLOTS];
-
-	spin_lock_irqsave(&poison_lock, flags);
-	if (e->tgid == tgid && e->fd == fd)
-		e->fd = -1;
-	spin_unlock_irqrestore(&poison_lock, flags);
 }
 
 /* ------------------------------------------------------------------ */
@@ -593,9 +631,13 @@ static int tw_ret_open(struct kretprobe_instance *ri, struct pt_regs *regs)
 	pid_t tgid = task_tgid_nr(current);
 
 	if (fd >= 0 && poison_take_pending(tgid)) {
-		poison_add_fd(tgid, (int)fd);
-		pr_warn("tripwire: poisoning reads on fd %ld (pid %d %s)\n",
-			fd, tgid, current->comm);
+		struct file *file = tw_fd_file((int)fd);
+
+		if (file) {
+			poison_add(file);
+			pr_warn("tripwire: poisoning reads on fd %ld by pid %d (%s)\n",
+				fd, tgid, current->comm);
+		}
 	}
 	return 0;
 }
@@ -628,7 +670,7 @@ static void junkify(void __user *buf, long n)
 	}
 }
 
-struct read_ctx { void __user *buf; pid_t tgid; int fd; s64 off; };
+struct read_ctx { void __user *buf; struct file *file; s64 off; };
 
 /* read/pread64 ENTRY (syscall wrapper: rdi = syscall pt_regs; args
  * di = fd, si = buf; pread64 also carries an absolute offset in r10).
@@ -640,14 +682,12 @@ static int tw_read_entry_common(struct kretprobe_instance *ri,
 {
 	struct read_ctx *ctx = (struct read_ctx *)ri->data;
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	pid_t tgid = task_tgid_nr(current);
-	int fd = (int)sregs->di;
+	struct file *file = tw_fd_file((int)sregs->di);
 
-	if (!poison_has_fd(tgid, fd))
+	if (!poison_is_channel(file))
 		return 1;			/* skip the return handler */
 	ctx->buf = (void __user *)sregs->si;
-	ctx->tgid = tgid;
-	ctx->fd = fd;
+	ctx->file = file;
 	ctx->off = off;
 	return 0;
 }
@@ -679,9 +719,9 @@ static int tw_read_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 		if (ctx->off >= 0) {
 			start = (u64)ctx->off;
-			poison_bump(ctx->tgid, ctx->fd, (u64)n); /* keep counter in sync */
+			poison_bump(ctx->file, (u64)n); /* keep counter in sync */
 		} else {
-			start = poison_bump(ctx->tgid, ctx->fd, (u64)n);
+			start = poison_bump(ctx->file, (u64)n);
 		}
 
 		if (start >= keep_bytes) {
@@ -724,8 +764,7 @@ static bool tw_readv_armed, tw_preadv_armed, tw_preadv2_armed;
 struct iov_ctx {
 	const struct iovec __user *iov;
 	int iovcnt;
-	pid_t tgid;
-	int fd;
+	struct file *file;
 	s64 off;
 };
 
@@ -765,15 +804,13 @@ static int tw_iov_entry_common(struct kretprobe_instance *ri,
 {
 	struct iov_ctx *ctx = (struct iov_ctx *)ri->data;
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	pid_t tgid = task_tgid_nr(current);
-	int fd = (int)sregs->di;
+	struct file *file = tw_fd_file((int)sregs->di);
 
-	if (!poison_has_fd(tgid, fd))
+	if (!poison_is_channel(file))
 		return 1;
 	ctx->iov = (const struct iovec __user *)sregs->si;
 	ctx->iovcnt = (int)sregs->dx;
-	ctx->tgid = tgid;
-	ctx->fd = fd;
+	ctx->file = file;
 	ctx->off = off;
 	return 0;
 }
@@ -819,9 +856,9 @@ static int tw_iov_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 		if (ctx->off >= 0) {
 			start = (u64)ctx->off;
-			poison_bump(ctx->tgid, ctx->fd, (u64)n);
+			poison_bump(ctx->file, (u64)n);
 		} else {
-			start = poison_bump(ctx->tgid, ctx->fd, (u64)n);
+			start = poison_bump(ctx->file, (u64)n);
 		}
 		junkify_iov(ctx->iov, ctx->iovcnt, start, n);
 	}
@@ -850,21 +887,6 @@ static struct kretprobe tw_krp_preadv2 = {
 	.handler = tw_iov_ret,
 	.data_size = sizeof(struct iov_ctx),
 	.maxactive = 64,
-};
-
-/* close() ENTRY: drop the poison binding.  (Implicit close at exit is not
- * tracked; stale entries are overwritten on hash collision.) */
-static int tw_pre_close(struct kprobe *p, struct pt_regs *regs)
-{
-	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-
-	poison_del_fd(task_tgid_nr(current), (int)sregs->di);
-	return 0;
-}
-
-static struct kprobe tw_kp_close = {
-	.symbol_name = "__x64_sys_close",
-	.pre_handler = tw_pre_close,
 };
 
 static bool tw_poison_armed;
@@ -901,15 +923,9 @@ static int tw_arm_poison(void)
 	else
 		pr_warn("tripwire: preadv2 unprobeable -- preadv2 reads are NOT covered\n");
 
-	ret = register_kprobe(&tw_kp_close);
-	if (ret)
-		goto err_close;
-
 	tw_poison_armed = true;
 	return 0;
 
-err_close:
-	unregister_kretprobe(&tw_krp_pread64);
 err_pread:
 	unregister_kretprobe(&tw_krp_read);
 err_read:
@@ -977,9 +993,9 @@ static int tw_deny_redirect(struct pt_regs *regs, const char *route)
 static int tw_pre_mmap(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	int fd = (int)sregs->r8;
+	struct file *file = tw_fd_file((int)sregs->r8);
 
-	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+	if (!poison_is_channel(file))
 		return 0;
 	return tw_deny_redirect(regs, "mmap");
 }
@@ -988,9 +1004,9 @@ static int tw_pre_mmap(struct kprobe *p, struct pt_regs *regs)
 static int tw_pre_splice(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	int fd = (int)sregs->di;
+	struct file *file = tw_fd_file((int)sregs->di);
 
-	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+	if (!poison_is_channel(file))
 		return 0;
 	return tw_deny_redirect(regs, "splice");
 }
@@ -999,9 +1015,9 @@ static int tw_pre_splice(struct kprobe *p, struct pt_regs *regs)
 static int tw_pre_sendfile(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	int fd = (int)sregs->si;
+	struct file *file = tw_fd_file((int)sregs->si);
 
-	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+	if (!poison_is_channel(file))
 		return 0;
 	return tw_deny_redirect(regs, "sendfile");
 }
@@ -1010,9 +1026,9 @@ static int tw_pre_sendfile(struct kprobe *p, struct pt_regs *regs)
 static int tw_pre_copy_file_range(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	int fd = (int)sregs->di;
+	struct file *file = tw_fd_file((int)sregs->di);
 
-	if (fd < 0 || !poison_has_fd(task_tgid_nr(current), fd))
+	if (!poison_is_channel(file))
 		return 0;
 	return tw_deny_redirect(regs, "copy_file_range");
 }
@@ -1605,7 +1621,6 @@ static void __exit tw_exit(void)
 			unregister_kretprobe(&tw_krp_preadv);
 		if (tw_readv_armed)
 			unregister_kretprobe(&tw_krp_readv);
-		unregister_kprobe(&tw_kp_close);
 		unregister_kretprobe(&tw_krp_pread64);
 		unregister_kretprobe(&tw_krp_read);
 		unregister_kretprobe(&tw_krp_open);
