@@ -68,6 +68,12 @@ as context and are not poisoned.
 - It does not cover every route. Direct-map copies that call nothing hookable,
   eBPF acquisition, swap, DMA, firmware and cold boot are out of reach or
   unbuilt, and are named as such.
+- It does not contain `process_vm_readv` or `ptrace` in the default deception
+  mode — both are recorded, and both still return real memory, because
+  poisoning them would break every debugger and profiler. `block_traces=1`
+  refuses them; that is the prevention mode, and the trade is stated. An fd
+  opened before the module loaded, and unclassified device nodes, are also
+  outside the binding.
 - It does not survive a validation-aware examiner: a planted known string will
   be absent from a deceived dump. The examiner can detect the tampering; they
   cannot recover the memory.
