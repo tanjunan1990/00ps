@@ -1,0 +1,20 @@
+# Shipped the working tree (git archive would omit the new probe, so tar).
+cd ja-poc
+tar -czf - --exclude=.git --exclude='*.o' --exclude='*.ko' --exclude='*.mod*' . \
+  | ssh -i ~/.ssh/google_compute_engine chomkleoo@136.85.111.34 \
+        'tar -xzf - -C ~/ja-poc && cd ~/ja-poc && make -j4'
+
+# Load the rebuilt module with defaults.
+sudo rmmod tripwire_lkm 2>/dev/null || true
+sudo insmod ~/ja-poc/tripwire_lkm.ko block_modules=0
+
+# Build and run the probe.
+gcc -O2 -Wall -o /tmp/bypass_probe ~/ja-poc/tests/host/bypass_probe.c
+sudo /tmp/bypass_probe
+
+# Evidence.
+sudo dmesg | grep 'bypass guard'
+sudo dmesg | grep -E 'tripwire: (mmap|splice)'
+
+# Identity check: the tested source is the committed source.
+sha256sum ~/ja-poc/tw_main.c
