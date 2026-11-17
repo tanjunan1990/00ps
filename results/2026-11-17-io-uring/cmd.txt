@@ -1,0 +1,18 @@
+# Install the userspace library used by the probe.
+sudo apt-get install -y liburing-dev
+
+# Build.
+cd ~/ja-poc && make -j4
+cc -O2 -Wall -o /tmp/uring_probe tests/host/uring_probe.c -luring
+
+# Control: sensor unloaded, both routes real and stable.
+sudo rmmod tripwire_lkm 2>/dev/null
+sudo /tmp/uring_probe
+
+# Deception mode: io_uring stable (real) while pread is junk -- the hole.
+sudo insmod tripwire_lkm.ko block_modules=0
+sudo /tmp/uring_probe
+
+# After the fix: io_uring refused, pread still junk, ordinary file unaffected.
+sudo /tmp/uring_probe
+sudo dmesg | grep -E 'io_uring read|tripwire: io_uring'
