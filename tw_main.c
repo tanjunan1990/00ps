@@ -889,6 +889,66 @@ static struct kretprobe tw_krp_preadv2 = {
 	.maxactive = 64,
 };
 
+/* Entered instead of the real syscall when we divert. Each syscall's own
+ * argument registers are present and none of them is used: only the return
+ * value matters. */
+static long deny_redirect_ret(void)
+{
+	return -EACCES;
+}
+NOKPROBE_SYMBOL(deny_redirect_ret);
+
+/* ------------------------------------------------------------------ */
+/* io_uring reads -- a route that never enters the read(2) syscall     */
+/*                                                                     */
+/* The poison hooks sit on the read/pread/readv syscall entry points.  */
+/* An io_uring read of the same bound file goes through io_read() in  */
+/* the kernel instead, so none of them run and the collector receives */
+/* real bytes -- measured on 7.0.0-1014-gcp: two io_uring reads at a   */
+/* fixed offset returned identical real data while pread at the same   */
+/* offset returned poisoned, differing bytes (tests/host/uring_probe). */
+/*                                                                     */
+/* Denial is the fallback here. There is no buffer to overwrite: the   */
+/* read completes asynchronously, and when io_read() returns the       */
+/* buffer may not be filled yet. Refusing the issue is the only        */
+/* response that is correct rather than hopeful.                      */
+/*                                                                     */
+/* io_read() is the single issue function behind READ, READV,          */
+/* READ_FIXED and READ_MULTISHOT, so one hook covers the read opcodes. */
+/* ------------------------------------------------------------------ */
+
+static bool tw_uring_armed;
+
+/* Only the first member is read. io_uring_types.h documents that every
+ * io_kiocb union member starts with the file pointer, so this stays valid
+ * without pulling a kernel-internal header into the module. */
+struct tw_io_req { struct file *file; };
+
+static int tw_pre_io_read(struct kprobe *p, struct pt_regs *regs)
+{
+	struct tw_io_req *req = (struct tw_io_req *)regs->di;
+	struct tw_attrib   a;
+	struct tw_signals  s;
+	struct tw_decision d;
+
+	if (!req || !poison_is_channel(req->file))
+		return 0;
+
+	tw_attrib_fill(&a, regs->ip);
+	memset(&s, 0, sizeof(s));
+	d = tw_policy_decide(&a, &s);
+	tw_record("io_uring", &a, &s, &d, 0, true);
+
+	regs->ip = (unsigned long)deny_redirect_ret;
+	return 1;
+}
+
+static struct kprobe tw_kp_io_read = {
+	.symbol_name = "io_read",
+	.pre_handler = tw_pre_io_read,
+};
+
+/* ------------------------------------------------------------------ */
 static bool tw_poison_armed;
 
 static int tw_arm_poison(void)
@@ -922,6 +982,12 @@ static int tw_arm_poison(void)
 		tw_preadv2_armed = true;
 	else
 		pr_warn("tripwire: preadv2 unprobeable -- preadv2 reads are NOT covered\n");
+
+	/* io_uring bypasses the syscall hooks entirely; see the block above. */
+	if (!register_kprobe(&tw_kp_io_read))
+		tw_uring_armed = true;
+	else
+		pr_warn("tripwire: io_read unprobeable -- io_uring reads are NOT refused\n");
 
 	tw_poison_armed = true;
 	return 0;
@@ -959,15 +1025,6 @@ err_read:
 
 static bool tw_mmap_armed, tw_splice_armed, tw_sendfile_armed,
 	    tw_copyrange_armed;
-
-/* Entered instead of the real syscall when we divert. Each syscall's own
- * argument registers are present and none of them is used: only the return
- * value matters. */
-static long deny_redirect_ret(void)
-{
-	return -EACCES;
-}
-NOKPROBE_SYMBOL(deny_redirect_ret);
 
 /* Shared tail: record the refusal, then divert. `route` is the label the
  * record carries, so a dump of dmesg names the syscall that was refused. */
@@ -1079,7 +1136,6 @@ static void tw_arm_redirects(void)
 		pr_warn("tripwire: copy_file_range unprobeable -- that route is NOT refused\n");
 }
 
-/* ------------------------------------------------------------------ */
 /* §7, observation half -- the export boundary                         */
 /*                                                                     */
 /* The boundary is the function every kernel-space write-to-file        */
@@ -1606,6 +1662,8 @@ static int __init tw_init(void)
 		tw_readv_armed ? " readv" : "",
 		tw_preadv_armed ? " preadv" : "",
 		tw_preadv2_armed ? " preadv2" : "");
+	pr_info("tripwire: io_uring read: %s\n",
+		tw_uring_armed ? "refused on a bound file" : "NOT ARMED");
 	pr_info("tripwire: bypass guard (refuse on a bound fd): mmap %s, "
 		"splice %s, sendfile %s, copy_file_range %s\n",
 		tw_mmap_armed ? "armed" : "NOT ARMED",
@@ -1640,6 +1698,8 @@ static void __exit tw_exit(void)
 		unregister_kprobe(&tw_kp_splice);
 	if (tw_mmap_armed)
 		unregister_kprobe(&tw_kp_mmap);
+	if (tw_uring_armed)
+		unregister_kprobe(&tw_kp_io_read);
 	if (tw_poison_armed) {
 		if (tw_preadv2_armed)
 			unregister_kretprobe(&tw_krp_preadv2);

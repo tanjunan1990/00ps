@@ -354,7 +354,7 @@ Generated from the source at submission; the table below is the current set.]*
 | page-copy primitive | kprobe | export deception | planned |
 | `do_init_module`, `load_module` | kprobe | module-load evidence, blocking | implemented |
 | `__x64_sys_process_vm_readv` | kprobe | detect only | detect only (armed) |
-| `io_read` | kprobe | io_uring reads | planned |
+| `io_read` | kprobe | io_uring reads | refuse when the file is bound (EACCES) |
 | `bpf()` / LSM program load | kprobe / LSM | eBPF attempt | planned |
 
 **A design assumption the host falsified.** The 2026-09-25 design armed the

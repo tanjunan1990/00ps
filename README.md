@@ -24,10 +24,10 @@ is §5 of the [final design](docs/superpowers/specs/2026-11-03-final-design.md).
   which namespaces — with `unknown` recorded as unknown.
 - **Deceives** reads on the path-based memory channels: the open succeeds and
   the bytes past a header window are replaced.
-- **Refuses** `mmap` and kernel-side copies (`splice`, `sendfile`,
-  `copy_file_range`) of a channel the open hook already bound: those routes
-  never fill a buffer for the read response to poison, so the answer is
-  `-EACCES`. The check is on the bound fd, so ordinary files are untouched.
+- **Refuses** the routes that never fill a buffer for the read response to
+  poison: `mmap`, `splice`, `sendfile`, `copy_file_range`, and io_uring reads
+  (`io_read`) of a bound file. The answer is `-EACCES`, and the check is on the
+  bound file, so ordinary files are untouched.
 - **Prevents the evidence**, deception-first: a collector finishes with a
   full-size dump that contains no genuine volatile data (see *Scope of
   prevention* below). Opt-in refusal mode, `poison=0 block_traces=1`, makes the
