@@ -1,0 +1,23 @@
+# Ship the changed sources (the VM copy is not a git checkout).
+scp tw_main.c tests/host/bypass_probe.c chomkleoo@136.85.111.34:/tmp/
+ssh chomkleoo@136.85.111.34 '
+  cp /tmp/tw_main.c ~/ja-poc/tw_main.c
+  cp /tmp/bypass_probe.c ~/ja-poc/tests/host/bypass_probe.c
+  cd ~/ja-poc && make -j4'
+
+# Build and run the probe.
+cd ~/ja-poc
+gcc -O2 -Wall -o /tmp/bypass_probe tests/host/bypass_probe.c
+sudo rmmod tripwire_lkm; sudo insmod tripwire_lkm.ko block_modules=0
+sudo /tmp/bypass_probe
+
+# Negative control: pass the whole read through, expect the two read checks
+# to fail and nothing else.
+sudo rmmod tripwire_lkm
+sudo insmod tripwire_lkm.ko block_modules=0 keep_bytes=10000000000
+sudo /tmp/bypass_probe
+
+# Restore defaults.
+sudo rmmod tripwire_lkm
+sudo insmod tripwire_lkm.ko block_modules=0
+sudo /tmp/bypass_probe

@@ -12,6 +12,7 @@ to deception routes; for detect-only routes it is `—`.
 | P-LIME-TCP | LiME (network) | module → `kernel_sendmsg` | | | | | detect-only until P3 |
 | P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | | | | | canary cannot confirm |
 | P-AVML | AVML | `/proc/kcore` | 1 | open record | 1 | — | pass-through control found 5 copies; see `2026-11-15-avml/` |
+| P-BIND | `bypass_probe` (fork case) | inherited fd → `read`/`mmap` | 1 | 1 | 1 | — | child reads junk, child `mmap` refused; pass-through control flips the two read checks; see `2026-11-17-file-binding/` |
 | P-BYPASS | `tests/host/bypass_probe.c` | `mmap`/`splice` on a bound `/proc/kcore` fd | 1 | 1 (refusal record) | 1 | — | `EACCES` on both; ordinary-file `mmap` control passes; see `2026-11-17-bypass/` |
 | P-DD-DEVMEM | `dd` | `/dev/mem` | | | | | |
 | P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
