@@ -218,7 +218,7 @@ delivered, planned, or structurally unobservable. The table is the claim. It
 also makes the claim falsifiable: a reader can check a route we did not list.
 
 The routes that are covered by deception are the path-based memory channels
-(`/proc/kcore`, `/dev/mem`, `/dev/crash`, `/proc/<pid>/mem`) and, in the
+(`/proc/kcore`, `/dev/mem`, `/dev/crash`, `/dev/fmem`, `/proc/<pid>/mem`) and, in the
 planned stage, the kernel export boundary. Routes that are observed but not
 deceived — process metadata, network state, kernel state — are detect-only,
 because faking `/proc` globally breaks `ps`, `systemd` and monitoring, and the

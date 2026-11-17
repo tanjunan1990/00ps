@@ -132,6 +132,7 @@ static void test_unknown_owner_does_not_suppress_content(void)
 static void test_path_class(void)
 {
 	TW_CHECK(tw_path_class("/dev/mem", 1234) == TW_OPEN_MEM_DEV, "/dev/mem");
+	TW_CHECK(tw_path_class("/dev/fmem", 1234) == TW_OPEN_MEM_DEV, "/dev/fmem (fmem module)");
 	TW_CHECK(tw_path_class("/proc/kcore", 1234) == TW_OPEN_MEM_DEV, "/proc/kcore");
 	TW_CHECK(tw_path_class("/proc/9/mem", 1234) == TW_OPEN_MEM_DEV, "other proc mem");
 	TW_CHECK(tw_path_class("/proc/9/task/10/mem", 1234) == TW_OPEN_MEM_DEV,

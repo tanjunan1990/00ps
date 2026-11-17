@@ -172,6 +172,7 @@ static inline enum tw_open_class tw_path_class(const char *path, s32 caller_tgid
 
 	if (!strcmp(path, "/dev/mem")   ||
 	    !strcmp(path, "/dev/crash") ||
+	    !strcmp(path, "/dev/fmem")  ||
 	    !strcmp(path, "/proc/kcore"))
 		return TW_OPEN_MEM_DEV;
 

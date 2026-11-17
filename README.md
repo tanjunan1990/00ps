@@ -18,8 +18,9 @@ is §5 of the [final design](docs/superpowers/specs/2026-11-03-final-design.md).
 
 ## What it does
 
-- **Observes** opens and reads of the four path-based memory channels, the
-  kernel export boundary, and module loads.
+- **Observes** opens and reads of the path-based memory channels
+  (`/dev/mem`, `/dev/crash`, `/dev/fmem`, `/proc/kcore`, `/proc/<pid>/mem`
+  and its `task/<tid>` alias), the kernel export boundary, and module loads.
 - **Attributes** each event: whose code ran, which task, which login session,
   which namespaces — with `unknown` recorded as unknown.
 - **Deceives** reads on the path-based memory channels: the open succeeds and
@@ -72,8 +73,8 @@ as context and are not poisoned.
   mode — both are recorded, and both still return real memory, because
   poisoning them would break every debugger and profiler. `block_traces=1`
   refuses them; that is the prevention mode, and the trade is stated. An fd
-  opened before the module loaded, and unclassified device nodes, are also
-  outside the binding.
+  opened before the module loaded, and a module that exposes a device node
+  under some other name, are also outside the binding.
 - It does not survive a validation-aware examiner: a planted known string will
   be absent from a deceived dump. The examiner can detect the tampering; they
   cannot recover the memory.
