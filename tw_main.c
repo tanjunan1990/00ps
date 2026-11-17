@@ -1384,6 +1384,16 @@ static struct kprobe tw_kp_module = {
 /* Toggle at load time:  insmod tripwire_lkm.ko block_modules=0        */
 /* ------------------------------------------------------------------ */
 
+/* Prevention posture.  Denying the memory-channel open (poison=0) is not
+ * enough on its own: a debugger whose /proc/<pid>/mem open fails falls back
+ * to ptrace PEEK, and process_vm_readv needs no path at all.  This refuses
+ * both.  It breaks every debugger and profiler on the host, which is why it
+ * is a separate switch and off by default. */
+static bool block_traces;
+module_param(block_traces, bool, 0644);
+MODULE_PARM_DESC(block_traces,
+		 "1 = deny ptrace and process_vm_readv (breaks all debuggers)");
+
 static bool block_modules = true;
 module_param(block_modules, bool, 0644);
 MODULE_PARM_DESC(block_modules,
@@ -1436,7 +1446,12 @@ static int tw_pre_ptrace(struct kprobe *p, struct pt_regs *regs)
 	struct tw_signals s;
 	struct tw_decision d;
 
-	if (req != PTRACE_PEEKDATA && req != PTRACE_PEEKTEXT &&
+	/* Detect-only posture: record the memory-moving requests and let them
+	 * run.  Prevention posture: refuse ptrace outright, because denying
+	 * only PEEK still lets a debugger attach and synthesise a header-only
+	 * core -- an acquisition that "succeeds" while reading nothing. */
+	if (!block_traces &&
+	    req != PTRACE_PEEKDATA && req != PTRACE_PEEKTEXT &&
 	    req != PTRACE_POKEDATA && req != PTRACE_POKETEXT)
 		return 0;
 
@@ -1444,6 +1459,11 @@ static int tw_pre_ptrace(struct kprobe *p, struct pt_regs *regs)
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
 	tw_record("ptrace", &a, &s, &d, 0, false);
+
+	if (block_traces) {
+		regs->ip = (unsigned long)deny_redirect_ret;
+		return 1;
+	}
 	return 0;
 }
 
@@ -1462,6 +1482,11 @@ static int tw_pre_pvm_readv(struct kprobe *p, struct pt_regs *regs)
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
 	tw_record("process_vm_readv", &a, &s, &d, 0, false);
+
+	if (block_traces) {
+		regs->ip = (unsigned long)deny_redirect_ret;
+		return 1;
+	}
 	return 0;
 }
 
@@ -1573,9 +1598,10 @@ static int __init tw_init(void)
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
-	pr_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (detect only)\n",
+	pr_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (%s)\n",
 		tw_ptrace_armed ? "armed" : "NOT ARMED",
-		tw_pvm_armed ? "armed" : "NOT ARMED");
+		tw_pvm_armed ? "armed" : "NOT ARMED",
+		block_traces ? "DENIED" : "detect only");
 	pr_info("tripwire: read family: read pread64%s%s%s\n",
 		tw_readv_armed ? " readv" : "",
 		tw_preadv_armed ? " preadv" : "",

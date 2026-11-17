@@ -113,6 +113,7 @@ Pass at load time: `sudo insmod tripwire_lkm.ko <param>=<value> ...`
 | `deceive` | `1` | `1` = rewrite a confirmed export and the actor's later exports; `0` = detect only |
 | `loud` | `0` | test only: print every record without the printk rate limiter |
 | `block_modules` | `1` | `1` = reject every later module load with `-EPERM` |
+| `block_traces` | `0` | `1` = deny `ptrace` and `process_vm_readv` outright. Breaks every debugger and profiler on the host; use it only in prevention mode |
 
 Notes:
 
@@ -197,6 +198,7 @@ visible, not silent.
 |---|---|---|
 | Poison (default) | `poison=1` | the open succeeds, reads past `keep_bytes` are junk |
 | Block | `poison=0` | memory-channel opens fail with `-EACCES` |
+| Prevention | `poison=0 block_traces=1` | channel opens, `ptrace` and `process_vm_readv` all fail; no dump is produced |
 | Export detect-only | `deceive=0` | record the export, never rewrite and never pre-arm. Path poisoning is unaffected |
 
 Block mode is **overt**: the collector sees the failure and knows something is

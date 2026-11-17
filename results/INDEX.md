@@ -14,6 +14,7 @@ to deception routes; for detect-only routes it is `—`.
 | P-AVML | AVML | `/proc/kcore` | 1 | open record | 1 | — | pass-through control found 5 copies; see `2026-11-15-avml/` |
 | P-BIND | `bypass_probe` (fork case) | inherited fd → `read`/`mmap` | 1 | 1 | 1 | — | child reads junk, child `mmap` refused; pass-through control flips the two read checks; see `2026-11-17-file-binding/` |
 | P-BYPASS | `tests/host/bypass_probe.c` | `mmap`/`splice` on a bound `/proc/kcore` fd | 1 | 1 (refusal record) | 1 | — | `EACCES` on both; ordinary-file `mmap` control passes; see `2026-11-17-bypass/` |
+| P-PREVENT | reader, `dd`, `tw_pvm`, `gcore` | `/proc/kcore`, `/dev/mem`, `ptrace`, `process_vm_readv` | 1 | 1 | 1 | — | prevention mode: all four exit non-zero, no output; mode A leaks via `process_vm_readv`; see `2026-11-17-prevention/` |
 | P-DD-DEVMEM | `dd` | `/dev/mem` | | | | | |
 | P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
 | P-GCORE | `gcore` | `/proc/<pid>/task/<tid>/mem` + `pread64` | 2 | 1 | 1 | — | contained only after the task alias; see `2026-11-16-gcore/` |

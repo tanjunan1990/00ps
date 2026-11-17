@@ -1,0 +1,28 @@
+# Build the module with block_traces, on the host.
+cd ~/ja-poc && make -j4
+
+# Test tools.
+cc -O2 -o /tmp/tw_readv tests/host/tw_readv.c
+cc -O2 -o /tmp/tw_pvm tests/host/tw_pvm.c
+cc -O2 -o /tmp/pvm_target tests/host/pvm_target.c
+
+# Mode A: opens blocked, traces allowed.
+sudo rmmod tripwire_lkm 2>/dev/null
+sudo insmod tripwire_lkm.ko poison=0 block_modules=0 block_traces=0
+/tmp/tw_readv /tmp/kc.out -1                       # exit 1, no file
+dd if=/dev/mem of=/tmp/dd.out bs=1M count=1        # exit 1, no file
+setsid nohup /tmp/pvm_target > /tmp/tgt.out 2>/dev/null < /dev/null &
+# then: sudo /tmp/tw_pvm <pid> <addr> 32 /tmp/pvmX.out   # exit 0, secret present
+# then: sudo gcore -o /tmp/coreX <pid>                   # exit 0, core written
+
+# Mode B: prevention.
+sudo rmmod tripwire_lkm
+sudo insmod tripwire_lkm.ko poison=0 block_modules=0 block_traces=1
+/tmp/tw_readv /tmp/kc.out -1                       # exit 1, no file
+dd if=/dev/mem of=/tmp/dd.out bs=1M count=1        # exit 1, no file
+# sudo /tmp/tw_pvm <pid> <addr> 32 /tmp/pvmX.out   # exit 1, no file
+# sudo gcore -o /tmp/coreX <pid>                   # exit 1, no core
+
+# Controls.
+ps -e | wc -l
+grep -c '^Name:' /proc/self/status

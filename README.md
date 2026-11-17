@@ -28,6 +28,10 @@ is §5 of the [final design](docs/superpowers/specs/2026-11-03-final-design.md).
   `copy_file_range`) of a channel the open hook already bound: those routes
   never fill a buffer for the read response to poison, so the answer is
   `-EACCES`. The check is on the bound fd, so ordinary files are untouched.
+- **Prevents**, opt-in: `poison=0 block_traces=1` makes the channel opens,
+  `ptrace` and `process_vm_readv` fail, so an acquisition tool errors out
+  instead of receiving a dump. `block_traces` breaks every debugger and
+  profiler on the host, which is why it is a separate switch.
 - **Records** the attempt in `dmesg` (an in-memory ring buffer is planned).
 - **Conceals** itself — planned, time-boxed, and not claimed in this version.
 
