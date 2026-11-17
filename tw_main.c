@@ -422,7 +422,7 @@ static bool tw_observe_open(const char *path, u64 open_flags,
  * log rather than silent — which is what §13 asks of event loss. */
 static void tw_record(const char *where, const struct tw_attrib *a,
 		      const struct tw_signals *s, const struct tw_decision *d,
-		      size_t poisoned)
+		      size_t poisoned, bool force)
 {
 	char attrib[256];
 	static const char * const kind[] = { "attempt", "success", "inferred" };
@@ -432,8 +432,11 @@ static void tw_record(const char *where, const struct tw_attrib *a,
 
 	/* A confirmation is the event the project exists to record, and it is
 	 * rare.  It is never rate-limited: a suppressed confirmation reads as a
-	 * clean host, which is the failure §13 forbids.  Attempts stay limited. */
-	if (loud || d->confirmed)
+	 * clean host, which is the failure §13 forbids.  A refusal is forced for
+	 * the same reason: the response happened, and a suppressed record leaves
+	 * a denied dump looking like no dump at all.  Ordinary attempts stay
+	 * limited -- on a busy host they are the volume. */
+	if (loud || force || d->confirmed)
 		pr_warn("tripwire: %s [%s] confirmed=%d kind=%s sig=0x%02x "
 			"content=%s boundary=%d ctx=%u(0x%x) poisoned=%zu %s\n",
 			where, d->kind < 3 ? kind[d->kind] : "?", d->confirmed,
@@ -530,7 +533,7 @@ static int tw_pre_open(struct kprobe *p, struct pt_regs *regs)
 		 * overwhelming majority — returned above without reaching here,
 		 * so the record is evidence rather than a log of all activity. */
 		if (s.context_ns_bits || d.fired)
-			tw_record("open", &a, &s, &d, 0);
+			tw_record("open", &a, &s, &d, 0, deny);
 
 		if (deny) {
 			/* Divert execution: instead of running the real open, jump
@@ -961,7 +964,7 @@ static int tw_deny_redirect(struct pt_regs *regs, const char *route)
 	tw_attrib_fill(&a, regs->ip);
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
-	tw_record(route, &a, &s, &d, 0);
+	tw_record(route, &a, &s, &d, 0, true);
 
 	if (!tw_policy_deny_redirect(true))
 		return 0;
@@ -1269,7 +1272,7 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	 * pr_warn_ratelimited bounds the volume, and the kernel prints its own
 	 * "N callbacks suppressed" line, which is §13's record of a dropped
 	 * event. */
-	tw_record(tw_export_sym, &a, &s, &d, poisoned);
+	tw_record(tw_export_sym, &a, &s, &d, poisoned, false);
 
 	this_cpu_write(tw_in_export_hook, 0);
 
@@ -1424,7 +1427,7 @@ static int tw_pre_ptrace(struct kprobe *p, struct pt_regs *regs)
 	tw_attrib_fill(&a, regs->ip);
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
-	tw_record("ptrace", &a, &s, &d, 0);
+	tw_record("ptrace", &a, &s, &d, 0, false);
 	return 0;
 }
 
@@ -1442,7 +1445,7 @@ static int tw_pre_pvm_readv(struct kprobe *p, struct pt_regs *regs)
 	tw_attrib_fill(&a, regs->ip);
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
-	tw_record("process_vm_readv", &a, &s, &d, 0);
+	tw_record("process_vm_readv", &a, &s, &d, 0, false);
 	return 0;
 }
 
