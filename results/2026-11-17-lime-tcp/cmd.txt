@@ -1,0 +1,26 @@
+# Build LiME for this kernel (debug adds logging only).
+cd ~/LiME/src && make clean && make debug
+
+# Load the sensor with module loads permitted.
+sudo rmmod lime 2>/dev/null; sudo rmmod tripwire_lkm 2>/dev/null
+sudo insmod ~/ja-poc/tripwire_lkm.ko block_modules=0
+
+# LiME listens, so insmod goes in the background and the listener connects.
+sudo insmod ~/LiME/src/lime-$(uname -r).ko path=tcp:4444 format=lime &
+sleep 2
+nc 127.0.0.1 4444 > /var/tmp/tcp/test.lime
+wait
+
+# Control is the same with the sensor unloaded.
+sudo rmmod tripwire_lkm
+sudo insmod ~/LiME/src/lime-$(uname -r).ko path=tcp:4444 format=lime &
+sleep 2
+nc 127.0.0.1 4444 > /var/tmp/tcp/ctl.lime
+wait
+
+# Analysis: header, size, secret, zero fraction and entropy after the window.
+head -c 4 /var/tmp/tcp/test.lime
+stat -c %s /var/tmp/tcp/ctl.lime /var/tmp/tcp/test.lime
+LC_ALL=C grep -a -c PVM-TARGET-SECRET-8f3c1d /var/tmp/tcp/test.lime
+/tmp/stats /var/tmp/tcp/ctl.lime /var/tmp/tcp/test.lime
+sudo dmesg | grep kernel_sendmsg
