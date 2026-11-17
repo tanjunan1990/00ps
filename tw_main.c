@@ -1382,6 +1382,136 @@ static int tw_arm_export_hook(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* §7 export boundary, network half -- kernel_sendmsg                  */
+/*                                                                     */
+/* LiME's tcp format (and any module that streams a dump) writes with  */
+/* kernel_sendmsg(), not kernel_write(), so the file export hook never */
+/* sees it.  Measured route: LiME src/tcp.c, one kvec per call.        */
+/*                                                                     */
+/* The response mirrors the path route rather than the file route: a   */
+/* per-actor stream offset keeps the first keep_bytes (the LiME header */
+/* among them) intact, and everything after it is replaced.  The       */
+/* collector therefore receives a well-formed, full-size stream whose  */
+/* memory pages are garbage.                                           */
+/*                                                                     */
+/* Only a user task is considered.  kernel_sendmsg is a kernel API     */
+/* that subsystems also call from kworkers; scanning every kernel send */
+/* would be a hot-path tax with no matching benefit, and the route     */
+/* that matters runs in the loader's own task.                         */
+/* ------------------------------------------------------------------ */
+
+static bool tw_ksend_armed;
+static DEFINE_PER_CPU(struct tw_canary_state, tw_send_state);
+static DEFINE_PER_CPU(int, tw_in_send_hook);
+
+#define TW_SEND_SLOTS 64
+struct tw_send_mark { pid_t tgid; u64 sent; };
+
+static struct tw_send_mark send_marks[TW_SEND_SLOTS];
+static DEFINE_SPINLOCK(send_lock);
+
+/* Bytes of this call that fall inside the actor's pass-through window, then
+ * advance the stream offset by the whole call. */
+static size_t tw_send_window(pid_t tgid, size_t n)
+{
+	unsigned long flags;
+	struct tw_send_mark *e = &send_marks[(u32)tgid % TW_SEND_SLOTS];
+	size_t keep = 0;
+
+	spin_lock_irqsave(&send_lock, flags);
+	if (e->tgid != tgid) {
+		e->tgid = tgid;
+		e->sent = 0;
+	}
+	if (e->sent < keep_bytes) {
+		u64 room = keep_bytes - e->sent;
+
+		keep = room < n ? (size_t)room : n;
+	}
+	e->sent += n;
+	spin_unlock_irqrestore(&send_lock, flags);
+	return keep;
+}
+
+/* int kernel_sendmsg(struct socket *sock, struct msghdr *msg,
+ *                    struct kvec *vec, size_t num, size_t size)
+ *   rdi, rsi, rdx=vec, rcx=num, r8=size
+ */
+static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
+{
+	struct kvec *vec = (struct kvec *)regs->dx;
+	size_t num = (size_t)regs->cx;
+	struct tw_canary_state *st;
+	struct tw_signals s;
+	struct tw_attrib a;
+	struct tw_decision d;
+	size_t i, off, poisoned = 0;
+	bool marked, rewrote = false;
+
+	if (this_cpu_read(tw_in_send_hook) || !vec || !num)
+		return 0;
+	if (num > 8)
+		num = 8;
+
+	tw_attrib_fill(&a, regs->ip);
+	if (a.task_kind != TW_TASK_USER || !a.tgid_known)
+		return 0;
+
+	this_cpu_write(tw_in_send_hook, 1);
+	marked = deceive && tw_is_deceptive(a.tgid);
+	memset(&s, 0, sizeof(s));
+	s.boundary = true;
+	st = this_cpu_ptr(&tw_send_state);
+
+	if (!marked) {
+		for (i = 0; i < num && s.content == TW_CONTENT_ABSENT; i++) {
+			const u8 *base = (const u8 *)vec[i].iov_base;
+			size_t len = vec[i].iov_len;
+
+			for (off = 0; off < len; off += TW_SCAN_CHUNK) {
+				size_t c = min_t(size_t, TW_SCAN_CHUNK, len - off);
+
+				s.content = tw_canary_match(&tw_can, st, base + off,
+							     c, true);
+				if (s.content != TW_CONTENT_ABSENT)
+					break;
+			}
+		}
+	}
+
+	d = tw_policy_decide(&a, &s);
+
+	if (deceive) {
+		if (d.confirmed)
+			tw_mark_deceptive(a.tgid);
+		if (d.confirmed || marked) {
+			for (i = 0; i < num; i++) {
+				u8 *base = (u8 *)vec[i].iov_base;
+				size_t len = vec[i].iov_len;
+				size_t keep = tw_send_window(a.tgid, len);
+
+				if (len > keep)
+					poisoned += tw_rewrite(base + keep, len - keep);
+			}
+			rewrote = true;
+		}
+	}
+
+	/* A stream send is not an event worth recording unless it was rewritten
+	 * or it confirmed; ordinary kernel sends are not. */
+	if (d.confirmed || rewrote)
+		tw_record("kernel_sendmsg", &a, &s, &d, poisoned, true);
+
+	this_cpu_write(tw_in_send_hook, 0);
+	return 0;
+}
+
+static struct kprobe tw_kp_kernel_sendmsg = {
+	.symbol_name = "kernel_sendmsg",
+	.pre_handler = tw_pre_kernel_sendmsg,
+};
+
+/* ------------------------------------------------------------------ */
 /* Detection supplement: log module loads by name (LiME enters here)   */
 /*                                                                     */
 /* The module_load tracepoint is not exported on all kernels, so we    */
@@ -1610,6 +1740,14 @@ static int __init tw_init(void)
 				"export-boundary detection DISABLED\n", ret);
 	}
 
+	/* Network export: LiME's tcp format and any module that streams a
+	 * dump. Optional and reported, like the file boundary. */
+	if (!register_kprobe(&tw_kp_kernel_sendmsg))
+		tw_ksend_armed = true;
+	else
+		pr_warn("tripwire: kernel_sendmsg unprobeable -- network export "
+			"is NOT contained\n");
+
 	ret = register_kprobe(&tw_kp_module);
 	if (ret) {
 		pr_warn("tripwire: do_init_module unprobeable (%d) -- "
@@ -1654,6 +1792,8 @@ static int __init tw_init(void)
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
+	pr_info("tripwire: network export: kernel_sendmsg %s\n",
+		tw_ksend_armed ? "ARMED" : "NOT ARMED");
 	pr_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (%s)\n",
 		tw_ptrace_armed ? "armed" : "NOT ARMED",
 		tw_pvm_armed ? "armed" : "NOT ARMED",
@@ -1684,6 +1824,8 @@ static void __exit tw_exit(void)
 		unregister_kprobe(&tw_kp_load_module);
 	if (tw_modprobe_armed)
 		unregister_kprobe(&tw_kp_module);
+	if (tw_ksend_armed)
+		unregister_kprobe(&tw_kp_kernel_sendmsg);
 	if (tw_kwrite_armed)
 		unregister_kprobe(&tw_kp_kernel_write);
 	if (tw_pvm_armed)

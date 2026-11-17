@@ -25,6 +25,10 @@ is §5 of the [final design](docs/superpowers/specs/2026-11-03-final-design.md).
   which namespaces — with `unknown` recorded as unknown.
 - **Deceives** reads on the path-based memory channels: the open succeeds and
   the bytes past a header window are replaced.
+- **Confirms and deceives exports**: the canary is scanned in `kernel_write`
+  and `kernel_sendmsg` buffers, so LiME's disk *and* tcp formats are rewritten
+  once the actor is confirmed or pre-armed — the stream keeps its header and
+  the memory pages become garbage.
 - **Refuses** the routes that never fill a buffer for the read response to
   poison: `mmap`, `splice`, `sendfile`, `copy_file_range`, and io_uring reads
   (`io_read`) of a bound file. The answer is `-EACCES`, and the check is on the
