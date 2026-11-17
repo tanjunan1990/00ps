@@ -1,0 +1,29 @@
+# Build fmem from upstream against the running kernel.
+cd ~ && git clone https://github.com/NateBrune/fmem
+cd fmem && make -C /lib/modules/$(uname -r)/build M=$PWD modules
+
+# Load the sensor with module loads permitted, then fmem.
+sudo rmmod tripwire_lkm 2>/dev/null; sudo rmmod fmem 2>/dev/null
+sudo insmod ~/ja-poc/tripwire_lkm.ko block_modules=0
+sudo insmod ~/fmem/fmem.ko
+ls -l /dev/fmem
+
+# Control (sensor unloaded): two 32 MiB reads.
+sudo dd if=/dev/fmem of=/var/tmp/fctl1.raw bs=1M count=32
+sudo dd if=/dev/fmem of=/var/tmp/fctl2.raw bs=1M count=32
+
+# Test (deception): two 32 MiB reads.
+sudo dd if=/dev/fmem of=/var/tmp/ftest1.raw bs=1M count=32
+sudo dd if=/dev/fmem of=/var/tmp/ftest2.raw bs=1M count=32
+
+# Content statistics: zero fraction and entropy after the 64 KiB window.
+sudo python3 - <<'PY'
+import math, collections
+for p in ("/var/tmp/fctl1.raw","/var/tmp/fctl2.raw","/var/tmp/ftest1.raw","/var/tmp/ftest2.raw"):
+    d = open(p,"rb").read()[65536:]
+    c = collections.Counter(d); n = len(d)
+    print(p, "zero%%=%.1f" % (100*c[0]/n),
+          "entropy=%.3f" % -sum((v/n)*math.log2(v/n) for v in c.values()))
+PY
+
+sudo dmesg | grep -E 'poisoning reads|fmem'
