@@ -1,0 +1,16 @@
+# On the host, with the module built and AVML at ~/avml.
+# The script runs as root and resolves the invoking user's home itself.
+sudo bash tests/host/validate_row1.sh
+
+# It does, in order:
+#   1. plant the secret in a sleeping process and in page cache
+#   2. control: sensor unloaded -- AVML, dd /dev/mem, gcore
+#   3. test:    deception mode  -- the same three, plus a second dd
+#   4. compare size, header magic, secret copies, dump hashes
+
+# Supporting probes for the routes without a buffer to poison:
+sudo /tmp/uring_probe
+sudo /tmp/bypass_probe
+
+# Evidence.
+sudo dmesg | grep -E 'tripwire: (mmap|splice|io_uring|open)' | tail
