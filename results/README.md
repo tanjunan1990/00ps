@@ -85,3 +85,17 @@ Tool versions go in `env.txt` too: LiME commit, AVML release, `gdb` version for
 `INDEX.md` is the single summary table. Its columns are the report's Table II:
 case, tool, route, runs, detected, contained, p95 latency, notes. It is updated
 at the end of a session, from the run directories, not during.
+
+### What the two verdict columns mean
+
+- **Detected** — a record exists for the attempt (an open, a refused call, or a
+  trace-route hit), with attribution. It does **not** mean memory is proven to
+  have left the host; only the export route can confirm that, with the canary.
+- **Contained** — the collector's output did not contain the protected
+  evidence. A tool that completes and writes a full-size dump of garbage is
+  contained, and so is a tool whose call was refused. The column describes the
+  evidence the examiner ends up with, not whether a dump file exists.
+
+"Contained" is therefore the project's success condition, not a weaker
+consolation for a failed block. See *Scope of prevention* in the top-level
+`README.md` for the deception-first rationale.

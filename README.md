@@ -28,18 +28,43 @@ is §5 of the [final design](docs/superpowers/specs/2026-11-03-final-design.md).
   `copy_file_range`) of a channel the open hook already bound: those routes
   never fill a buffer for the read response to poison, so the answer is
   `-EACCES`. The check is on the bound fd, so ordinary files are untouched.
-- **Prevents**, opt-in: `poison=0 block_traces=1` makes the channel opens,
-  `ptrace` and `process_vm_readv` fail, so an acquisition tool errors out
-  instead of receiving a dump. `block_traces` breaks every debugger and
-  profiler on the host, which is why it is a separate switch.
+- **Prevents the evidence**, deception-first: a collector finishes with a
+  full-size dump that contains no genuine volatile data (see *Scope of
+  prevention* below). Opt-in refusal mode, `poison=0 block_traces=1`, makes the
+  channel opens, `ptrace` and `process_vm_readv` fail instead; it exists for
+  hosts where a failed acquisition is preferred to a deceived one, and
+  `block_traces` breaks every debugger and profiler on the host.
 - **Records** the attempt in `dmesg` (an in-memory ring buffer is planned).
 - **Conceals** itself — planned, time-boxed, and not claimed in this version.
 
+## Scope of prevention
+
+The goal is not to stop the attempt. It is to stop the investigator from
+obtaining genuine volatile evidence — the deception-first scope: acquisition
+tooling should finish normally with a full-size dump containing garbage, and
+the manipulation should not be obvious.
+
+A route counts as **prevented** when either outcome holds:
+
+| Outcome | What it looks like | Where it applies |
+|---|---|---|
+| **Deception** (primary) | the tool exits 0, writes a full-size dump with valid headers, and the planted evidence is absent | routes that fill a user buffer the response can overwrite |
+| **Blocking** (fallback) | the call fails and no dump is produced | routes with no buffer to poison: `mmap`, `splice`, `sendfile`, `copy_file_range`, module loads |
+
+Judgement is on the collector's output, not on the syscall: a completed
+full-size image with no recoverable evidence is a prevention success, and a
+failed acquisition is only acceptable where deception is not available.
+
+Out of scope for this version: eBPF acquisition (future work), and prevention
+for the process-information and network-state categories — those are observed
+as context and are not poisoned.
+
 ## What it does not do
 
-- It does not prevent the attempt. Absolute prevention is not available to a
-  loadable module: root can unload it, and DMA and hypervisor reads happen below
-  it.
+- It does not prevent the attempt, and under the scope above it does not need
+  to: it prevents the *evidence*. Absolute prevention is not available to a
+  loadable module — root can unload it, and DMA and hypervisor reads happen
+  below it.
 - It does not cover every route. Direct-map copies that call nothing hookable,
   eBPF acquisition, swap, DMA, firmware and cold boot are out of reach or
   unbuilt, and are named as such.

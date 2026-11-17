@@ -30,6 +30,11 @@ to deception routes; for detect-only routes it is `—`.
 | N-KEXEC | `kexec` | kernel image load | | | | | out of scope; record |
 | N-MODLOAD-FAIL | failed `insmod` | module load | | | | | must not confirm |
 
+**Detected** means a record exists for the attempt; **Contained** means the
+collector's output did not contain the protected evidence — a full-size dump of
+garbage counts, and so does a refused call. See `README.md` in this directory
+for the full definitions, and *Scope of prevention* in the top-level README.
+
 ## Session notes
 
 | Date | Kernel | Host | Commit | Operator |

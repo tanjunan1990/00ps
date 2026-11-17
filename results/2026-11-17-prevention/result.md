@@ -15,6 +15,13 @@ A route is counted as prevented only when **both** hold:
 Anything that produces an output file — even one missing the secret — is
 *contained*, not prevented. That distinction is the point of this run.
 
+**Scope note, added after the proposal's wording was applied.** This run
+measures the *blocking fallback* only. Under the project's deception-first
+scope, a completed full-size dump with no recoverable evidence is also a
+prevention success (see *Scope of prevention* in the top-level README). This
+matrix answers the narrower question — can refusal mode make the tools fail —
+and should be read that way, not as the project's definition of prevention.
+
 ## Matrix
 
 | Route | Mode A: `poison=0` | Mode B: `poison=0 block_traces=1` |
