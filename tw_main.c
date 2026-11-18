@@ -62,6 +62,7 @@
 #include <linux/uio.h>
 #include <linux/fs.h>
 #include <linux/file.h>
+#include <linux/magic.h>
 #include <linux/fdtable.h>
 #include <linux/rcupdate.h>
 #include <linux/ptrace.h>
@@ -212,10 +213,88 @@ static struct file *tw_fd_file_ref(int fd)
 
 #define POISON_SLOTS  256
 
+/* Identity of a memory channel, learned from a real open.  io_uring can
+ * open a channel without passing the syscall open hook, so the read guards
+ * must be able to recognise the underlying file even when it was never
+ * bound.  i_ino + the superblock device + i_generation is stable across
+ * aliases and safe against inode reuse. */
+#define TW_CHANNEL_ID_SLOTS 64
+struct tw_channel_id {
+	u64 ino;
+	u32 s_dev;
+	u32 generation;
+	bool valid;
+};
+
 struct poison_entry { struct file *file; const struct inode *inode; u64 seen; };
 
 static struct poison_entry poisons[POISON_SLOTS];
+static struct tw_channel_id channel_ids[TW_CHANNEL_ID_SLOTS];
 static DEFINE_SPINLOCK(poison_lock);
+
+static void tw_channel_id_add(const struct inode *inode)
+{
+	unsigned long flags;
+	int i;
+
+	if (!inode || !inode->i_sb)
+		return;
+
+	spin_lock_irqsave(&poison_lock, flags);
+	for (i = 0; i < TW_CHANNEL_ID_SLOTS; i++) {
+		struct tw_channel_id *id = &channel_ids[i];
+
+		if (id->valid && id->ino == inode->i_ino &&
+		    id->s_dev == (u32)inode->i_sb->s_dev &&
+		    id->generation == inode->i_generation)
+			goto out;
+	}
+	for (i = 0; i < TW_CHANNEL_ID_SLOTS; i++) {
+		struct tw_channel_id *id = &channel_ids[i];
+
+		if (!id->valid) {
+			id->ino = inode->i_ino;
+			id->s_dev = (u32)inode->i_sb->s_dev;
+			id->generation = inode->i_generation;
+			id->valid = true;
+			break;
+		}
+	}
+out:
+	spin_unlock_irqrestore(&poison_lock, flags);
+}
+
+static bool tw_channel_id_match(const struct file *file)
+{
+	const struct inode *inode;
+	unsigned long flags;
+	bool found = false;
+	int i;
+
+	if (!file || !file->f_inode || !file->f_inode->i_sb)
+		return false;
+	inode = file->f_inode;
+
+	/* Cheap pre-filter: channels are proc files or char devices.  This
+	 * keeps the identity loop off ordinary file reads. */
+	if (!S_ISCHR(inode->i_mode) &&
+	    inode->i_sb->s_magic != PROC_SUPER_MAGIC)
+		return false;
+
+	spin_lock_irqsave(&poison_lock, flags);
+	for (i = 0; i < TW_CHANNEL_ID_SLOTS; i++) {
+		const struct tw_channel_id *id = &channel_ids[i];
+
+		if (id->valid && id->ino == inode->i_ino &&
+		    id->s_dev == (u32)inode->i_sb->s_dev &&
+		    id->generation == inode->i_generation) {
+			found = true;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&poison_lock, flags);
+	return found;
+}
 
 static struct poison_entry *tw_poison_slot(struct file *file)
 {
@@ -231,6 +310,7 @@ static void poison_add(struct file *file)
 
 	if (!file)
 		return;
+	tw_channel_id_add(file->f_inode);
 	e = tw_poison_slot(file);
 	spin_lock_irqsave(&poison_lock, flags);
 	e->file  = file;
@@ -252,6 +332,36 @@ static bool poison_is_channel(struct file *file)
 	found = (e->file == file && e->inode == file->f_inode);
 	spin_unlock_irqrestore(&poison_lock, flags);
 	return found;
+}
+
+/* A file is a channel if it was bound at open, or if its inode identity was
+ * learned from an earlier open.  The second half is what catches a file that
+ * io_uring opened without the normal open hook. */
+static bool tw_file_is_channel(struct file *file)
+{
+	return poison_is_channel(file) || tw_channel_id_match(file);
+}
+
+/* Learn the canonical channel inodes before the hooks are armed.  The open
+ * here uses filp_open(), so it does not recurse through our open probe. */
+static void tw_learn_channel_inodes(void)
+{
+	static const char * const paths[] = {
+		"/proc/kcore", "/dev/mem", "/dev/crash", "/dev/fmem",
+	};
+	int i, learned = 0;
+
+	for (i = 0; i < ARRAY_SIZE(paths); i++) {
+		struct file *f = filp_open(paths[i], O_RDONLY, 0);
+
+		if (IS_ERR(f))
+			continue;
+		tw_channel_id_add(f->f_inode);
+		fput(f);
+		learned++;
+	}
+	pr_info("tripwire: learned %d channel inode(s) for identity checks\n",
+		learned);
 }
 
 /* Advance the file's read offset and return the offset this read started at.
@@ -711,10 +821,16 @@ static int tw_read_entry_common(struct kretprobe_instance *ri,
 	struct read_ctx *ctx = (struct read_ctx *)ri->data;
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
 	struct file *file = tw_fd_file_ref((int)sregs->di);
+	bool bound;
 
-	if (!poison_is_channel(file)) {
-		if (file)
-			fput(file);
+	if (!file)
+		return 1;
+	if (!poison_is_channel(file) && tw_channel_id_match(file))
+		poison_add(file);		/* io_uring-first open */
+
+	bound = poison_is_channel(file);
+	if (!bound) {
+		fput(file);
 		return 1;			/* skip the return handler */
 	}
 	ctx->buf = (void __user *)sregs->si;
@@ -842,10 +958,16 @@ static int tw_iov_entry_common(struct kretprobe_instance *ri,
 	struct iov_ctx *ctx = (struct iov_ctx *)ri->data;
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
 	struct file *file = tw_fd_file_ref((int)sregs->di);
+	bool bound;
 
-	if (!poison_is_channel(file)) {
-		if (file)
-			fput(file);
+	if (!file)
+		return 1;
+	if (!poison_is_channel(file) && tw_channel_id_match(file))
+		poison_add(file);		/* io_uring-first open */
+
+	bound = poison_is_channel(file);
+	if (!bound) {
+		fput(file);
 		return 1;
 	}
 	ctx->iov = (const struct iovec __user *)sregs->si;
@@ -945,11 +1067,15 @@ NOKPROBE_SYMBOL(deny_redirect_ret);
 /* io_uring reads -- a route that never enters the read(2) syscall     */
 /*                                                                     */
 /* The poison hooks sit on the read/pread/readv syscall entry points.  */
-/* An io_uring read of the same bound file goes through io_read() in  */
-/* the kernel instead, so none of them run and the collector receives */
-/* real bytes -- measured on 7.0.0-1014-gcp: two io_uring reads at a   */
-/* fixed offset returned identical real data while pread at the same   */
-/* offset returned poisoned, differing bytes (tests/host/uring_probe). */
+/* An io_uring read goes through io_read() in the kernel instead, so    */
+/* none of them run and the collector receives real bytes -- measured  */
+/* on 7.0.0-1014-gcp: two io_uring reads at a fixed offset returned     */
+/* identical real data while pread at the same offset returned         */
+/* poisoned, differing bytes (tests/host/uring_probe).                 */
+/*                                                                     */
+/* The check is not limited to a file the open hook bound: a learned    */
+/* channel inode is refused too, so an IORING_OP_OPENAT cannot launder  */
+/* the file. This is the R4 fix.                                       */
 /*                                                                     */
 /* Denial is the fallback here. There is no buffer to overwrite: the   */
 /* read completes asynchronously, and when io_read() returns the       */
@@ -974,7 +1100,7 @@ static int tw_pre_io_read(struct kprobe *p, struct pt_regs *regs)
 	struct tw_signals  s;
 	struct tw_decision d;
 
-	if (!req || !poison_is_channel(req->file))
+	if (!req || !tw_file_is_channel(req->file))
 		return 0;
 
 	tw_attrib_fill(&a, regs->ip);
@@ -1095,7 +1221,7 @@ static int tw_pre_mmap(struct kprobe *p, struct pt_regs *regs)
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
 	struct file *file = tw_fd_file_ref((int)sregs->r8);
 
-	if (!poison_is_channel(file)) {
+	if (!tw_file_is_channel(file)) {
 		if (file)
 			fput(file);
 		return 0;
@@ -1110,7 +1236,7 @@ static int tw_pre_splice(struct kprobe *p, struct pt_regs *regs)
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
 	struct file *file = tw_fd_file_ref((int)sregs->di);
 
-	if (!poison_is_channel(file)) {
+	if (!tw_file_is_channel(file)) {
 		if (file)
 			fput(file);
 		return 0;
@@ -1125,7 +1251,7 @@ static int tw_pre_sendfile(struct kprobe *p, struct pt_regs *regs)
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
 	struct file *file = tw_fd_file_ref((int)sregs->si);
 
-	if (!poison_is_channel(file)) {
+	if (!tw_file_is_channel(file)) {
 		if (file)
 			fput(file);
 		return 0;
@@ -1140,7 +1266,7 @@ static int tw_pre_copy_file_range(struct kprobe *p, struct pt_regs *regs)
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
 	struct file *file = tw_fd_file_ref((int)sregs->di);
 
-	if (!poison_is_channel(file)) {
+	if (!tw_file_is_channel(file)) {
 		if (file)
 			fput(file);
 		return 0;
@@ -1776,6 +1902,11 @@ static int __init tw_init(void)
 		return ret;
 	}
 
+	/* Learn the canonical channel identities before any hook is armed.
+	 * io_uring can open a channel without the syscall open path; the read
+	 * guard uses this table to recognise that file anyway. */
+	tw_learn_channel_inodes();
+
 	ret = tw_arm_open_hook();
 	if (ret) {
 		/* Failing to load must not leak the marker's page. */
@@ -1883,7 +2014,7 @@ static int __init tw_init(void)
 		tw_preadv_armed ? " preadv" : "",
 		tw_preadv2_armed ? " preadv2" : "");
 	pr_info("tripwire: io_uring read: %s\n",
-		tw_uring_armed ? "refused on a bound file" : "NOT ARMED");
+		tw_uring_armed ? "refused on a channel file" : "NOT ARMED");
 	pr_info("tripwire: bypass guard (refuse on a bound fd): mmap %s, "
 		"splice %s, sendfile %s, copy_file_range %s\n",
 		tw_mmap_armed ? "armed" : "NOT ARMED",
