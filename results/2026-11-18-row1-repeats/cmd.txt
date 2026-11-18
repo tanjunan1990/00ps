@@ -1,0 +1,26 @@
+# Plant the secret in a sleeping process and in page cache.
+setsid nohup /tmp/pvm_target > /tmp/tgt.out 2>/dev/null < /dev/null &
+printf 'PVM-TARGET-SECRET-8f3c1d\n' | sudo tee /var/tmp/secret.txt >/dev/null
+sudo cat /var/tmp/secret.txt >/dev/null
+
+# Control: sensor unloaded.
+sudo rmmod tripwire_lkm 2>/dev/null
+sudo ~/avml acquire --source /proc/kcore /var/tmp/det/ctl.lime
+sudo gcore -o /var/tmp/det/ctl <pid>
+
+# Three runs with the sensor loaded.
+sudo insmod ~/ja-poc/tripwire_lkm.ko block_modules=0
+for i in 1 2 3; do
+  sudo ~/avml acquire --source /proc/kcore /var/tmp/det/test$i.lime
+  sudo gcore -o /var/tmp/det/t$i <pid>
+done
+
+# Analysis.
+for f in ctl.lime test1.lime test2.lime test3.lime; do
+  stat -c '%n %s' $f
+  head -c 4 $f
+  LC_ALL=C grep -a -c PVM-TARGET-SECRET-8f3c1d $f
+done
+/tmp/stats /var/tmp/det/ctl.lime /var/tmp/det/test1.lime
+LC_ALL=C grep -a -m1 -c 'Linux version' /var/tmp/det/ctl.lime
+LC_ALL=C grep -a -m1 -c 'Linux version' /var/tmp/det/test1.lime
