@@ -133,8 +133,13 @@ struct open_how_ {
 /* Poisoned-channel bookkeeping                                        */
 /*                                                                     */
 /* The open hook runs BEFORE the kernel assigns an fd, so poisoning is */
-/* two-stage: at open ENTRY we mark the tgid "pending", at open RETURN */
-/* (kretprobe) we bind the file the fresh fd points at.                */
+/* two-stage: at open ENTRY the kretprobe entry handler classifies     */
+/* *this* invocation and records whether it is a memory channel; at    */
+/* open RETURN the handler binds the file the fresh fd points at, but  */
+/* only when that same invocation was classified as a channel.         */
+/*                                                                     */
+/* The decision is per open, not per process.  A decoy open in another */
+/* thread of the same process cannot consume the channel's mark.       */
 /*                                                                     */
 /* The binding is keyed by the open file, not by (tgid, fd).  fork()   */
 /* copies the fd table, so a child holds the same file under a new     */
@@ -205,45 +210,16 @@ static struct file *tw_fd_file_ref(int fd)
 	return ret;
 }
 
-#define PEND_SLOTS    64
 #define POISON_SLOTS  256
 
-struct pend_entry   { pid_t tgid; u8 set; };
 struct poison_entry { struct file *file; const struct inode *inode; u64 seen; };
 
-static struct pend_entry   pends[PEND_SLOTS];
 static struct poison_entry poisons[POISON_SLOTS];
 static DEFINE_SPINLOCK(poison_lock);
 
 static struct poison_entry *tw_poison_slot(struct file *file)
 {
 	return &poisons[((unsigned long)file >> 5) % POISON_SLOTS];
-}
-
-static void poison_mark_pending(pid_t tgid)
-{
-	unsigned long flags;
-	struct pend_entry *e = &pends[(u32)tgid % PEND_SLOTS];
-
-	spin_lock_irqsave(&poison_lock, flags);
-	e->tgid = tgid;
-	e->set = 1;
-	spin_unlock_irqrestore(&poison_lock, flags);
-}
-
-static bool poison_take_pending(pid_t tgid)
-{
-	unsigned long flags;
-	struct pend_entry *e = &pends[(u32)tgid % PEND_SLOTS];
-	bool was = false;
-
-	spin_lock_irqsave(&poison_lock, flags);
-	if (e->tgid == tgid && e->set) {
-		was = true;
-		e->set = 0;
-	}
-	spin_unlock_irqrestore(&poison_lock, flags);
-	return was;
 }
 
 /* Bind the file behind a channel fd.  Called at open return, where the fd
@@ -454,9 +430,9 @@ static bool tw_observe_open(const char *path, u64 open_flags,
 	if (cls == TW_OPEN_MEM_DEV && tw_policy_deny_open(cls, poison, false))
 		return true;
 
-	if (cls == TW_OPEN_MEM_DEV && poison)
-		poison_mark_pending(me);   /* existing behaviour, untouched */
-
+	/* The kretprobe entry handler classifies this same open again and
+	 * carries the result in its per-instance context; there is no
+	 * per-process pending mark to steal. */
 	s->boundary = false;   /* an open is not an export primitive */
 	return false;
 }
@@ -528,11 +504,15 @@ NOKPROBE_SYMBOL(deny_open_ret);
 enum tw_open_mode { MODE_NONE, MODE_OPENAT2, MODE_WRAPPER };
 static enum tw_open_mode tw_open_mode = MODE_NONE;
 
-static int tw_pre_open(struct kprobe *p, struct pt_regs *regs)
+/* Read this open's path and flags from the registers.  Shared by the
+ * denial/record kprobe and the kretprobe entry handler, so both classify
+ * exactly the same invocation.  Returns false when the shape is unknown or
+ * the path cannot be read. */
+static bool tw_open_read_args(struct pt_regs *regs, char *path, u64 *flags)
 {
-	char path[TW_PATH_SZ];
 	const char __user *upath;
-	u64 flags = O_RDONLY;
+
+	*flags = O_RDONLY;
 
 	if (tw_open_mode == MODE_OPENAT2) {
 		struct open_how_ how;
@@ -548,25 +528,35 @@ static int tw_pre_open(struct kprobe *p, struct pt_regs *regs)
 				   sizeof(how)) &&
 		    copy_from_kernel_nofault(&how, (const void *)regs->dx,
 					     sizeof(how)))
-			return 0;
-		flags = how.flags;
+			return false;
+		*flags = how.flags;
 	} else if (tw_open_mode == MODE_WRAPPER) {
 		struct pt_regs *sregs = (struct pt_regs *)regs->di;
 
 		upath = (const char __user *)sregs->si;
-		flags = (u64)sregs->dx;
+		*flags = (u64)sregs->dx;
 	} else {
-		return 0;
+		return false;
 	}
+
+	if (strncpy_from_user(path, upath, TW_PATH_SZ) <= 0)
+		return false;
+	path[TW_PATH_SZ - 1] = '\0';
+	return true;
+}
+
+static int tw_pre_open(struct kprobe *p, struct pt_regs *regs)
+{
+	char path[TW_PATH_SZ];
+	u64 flags;
+
+	if (!tw_open_read_args(regs, path, &flags))
+		return 0;
 
 	/* One-time proof of life: if the hook NEVER fires, this line never
 	 * appears in dmesg and we know the probe sits on a dead path. */
 	pr_info_once("tripwire: open hook is live (first open seen by pid %d %s)\n",
 		     task_tgid_nr(current), current->comm);
-
-	if (strncpy_from_user(path, upath, sizeof(path)) <= 0)
-		return 0;
-	path[sizeof(path) - 1] = '\0';
 
 	{
 		struct tw_signals  s;
@@ -634,14 +624,38 @@ static int tw_arm_open_hook(void)
 /* Poison machinery: bind fds at open-return, junk reads at read-return */
 /* ------------------------------------------------------------------ */
 
-/* Open RETURN: the fd now exists.  If this tgid was marked pending at
- * open entry, bind the fd as poisoned. */
+/* Per-invocation state for one open.  The entry handler fills it; the return
+ * handler binds only when THIS open was classified as a memory channel. */
+struct open_ctx { u8 channel; };
+
+/* Open ENTRY: classify this invocation, not the process.  Returning 1 skips
+ * the return handler, so non-channel opens do not pay for a binding lookup. */
+static int tw_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct open_ctx *ctx = (struct open_ctx *)ri->data;
+	char path[TW_PATH_SZ];
+	u64 flags;
+
+	ctx->channel = 0;
+	if (!tw_open_read_args(regs, path, &flags))
+		return 1;
+	if ((flags & O_ACCMODE) == O_WRONLY)
+		return 1;
+
+	ctx->channel = tw_path_class(path, (s32)task_tgid_nr(current)) ==
+		       TW_OPEN_MEM_DEV;
+	return ctx->channel ? 0 : 1;
+}
+
+/* Open RETURN: the fd now exists.  Bind it only if this same invocation was
+ * classified as a channel at entry. */
 static int tw_ret_open(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
+	struct open_ctx *ctx = (struct open_ctx *)ri->data;
 	long fd = regs_return_value(regs);
 	pid_t tgid = task_tgid_nr(current);
 
-	if (fd >= 0 && poison_take_pending(tgid)) {
+	if (ctx->channel && fd >= 0) {
 		struct file *file = tw_fd_file_ref((int)fd);
 
 		if (file) {
@@ -655,7 +669,9 @@ static int tw_ret_open(struct kretprobe_instance *ri, struct pt_regs *regs)
 }
 
 static struct kretprobe tw_krp_open = {
+	.entry_handler = tw_open_entry,
 	.handler = tw_ret_open,
+	.data_size = sizeof(struct open_ctx),
 	.maxactive = 64,
 };
 
