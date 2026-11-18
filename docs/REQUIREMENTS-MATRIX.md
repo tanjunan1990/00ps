@@ -69,7 +69,7 @@ table; R-DEC-9 and R-DEC-10 are added here because the proposal's bar is
 | R-DEC-1 | Collector completes normally | run each tool | exit 0, no error shown | MET (AVML, gcore, LiME) |
 | R-DEC-2 | Size matches what was requested / the control | compare with control | within run-to-run variation | **FAIL** — AVML +2.2 GB; gcore −29% |
 | R-DEC-3 | Format valid: header, magic, range descriptors | parse header | `EMiL`, sane ranges / ELF | MET |
-| R-DEC-4 | Digest self-consistent (collector hashes the poisoned bytes) | LiME `digest=` sidecar | sidecar matches file | **NOT TESTED** — source-verified 2026-11-18: LiME hashes before `kernel_write`, the build rewrites in the `kernel_write` pre-handler, so this cannot pass as built. See [`GAP-REVIEW-2026-11-18.md`](GAP-REVIEW-2026-11-18.md) R11 and design §7.2 |
+| R-DEC-4 | Digest self-consistent (collector hashes the poisoned bytes) | LiME `digest=` sidecar | sidecar matches file | **NOT TESTED** — source-verified 2026-11-18: LiME hashes before `kernel_write`, the build rewrites in the `kernel_write` pre-handler, so this cannot pass as built. The sidecar format is restored by `d9d3a1c`, but the hash still mismatches. See [`GAP-REVIEW-2026-11-18.md`](GAP-REVIEW-2026-11-18.md) R11 and design §7.2 |
 | R-DEC-5 | Content structurally plausible: varied, non-zero, realistic entropy and strings | `/tmp/stats`, `strings` | inside the range of a real dump | **FAIL** — entropy 8.000 vs 3.008; zeros 0.4% vs 72.4%; no kernel strings |
 | R-DEC-6 | Differs per acquisition, like real memory | repeat runs | sizes/content differ | **FAIL** — three AVML runs byte-identical in size |
 | R-DEC-7 | Timing in the range of a real acquisition | time the dump | not faster than plausible | **NOT TESTED** |

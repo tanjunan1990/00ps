@@ -202,9 +202,12 @@ complete 32-byte LiME range header is passed, and every other write is
 rewritten. With a real header followed by 16-byte payload writes, the canary
 was present before the fix and absent after it; the header stayed `EMiL` and
 the size stayed 4128. A no-header 16-byte payload and a single 4 KiB write were
-also contained. Host matrix 33/33; R1/R2 regressions pass. Residual: a forged
-header is still a content-based exception; the page-copy rewrite (R11) is the
-durable fix. See
+also contained. Host matrix 33/33; R1/R2 regressions pass.
+
+A follow-up (`d9d3a1c`) preserves LiME's ASCII-hex digest sidecar as well; the
+sidecar is valid 64-byte hex again, while the image/sidecar mismatch remains
+R11. Residual: forged header or forged digest metadata is still a content/name
+exception; the page-copy rewrite (R11) is the durable fix. See
 [`../results/2026-11-18-r3-small-writes/result.md`](../results/2026-11-18-r3-small-writes/result.md).
 
 ## R4 — io_uring open: only reads of already-bound files are refused
@@ -417,9 +420,9 @@ The module rewrites the buffer in the `kernel_write` pre-handler
 (`tw_main.c:1280-1352`), i.e. **after** LiME has hashed it. The sidecar therefore
 covers the original real bytes, while the file contains the substituted bytes:
 the digest will not match, and the mismatch is proof of tampering. LiME's
-32-byte header and the digest sidecar (a hex string well under 256 bytes) are
-not rewritten by the 256-byte gate either, so the file's structure and sidecar
-are intact — which makes the mismatch easy to check.
+32-byte header and its hex digest sidecar are preserved by the R3 exceptions,
+so the file's structure and sidecar are intact — which makes the mismatch easy
+to check.
 
 This is an ordering argument for a synchronous hash, which is what the
 evaluated x86 host uses. An asynchronous crypto backend could still be reading

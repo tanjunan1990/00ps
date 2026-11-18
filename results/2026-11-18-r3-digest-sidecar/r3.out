@@ -1,0 +1,2 @@
+control_size 4128 test_size 4128 header b'EMiL'
+control_canary True test_canary False

@@ -1,0 +1,6 @@
+size=8586055872
+image_sha=040ea4bd6af8241ee69155b752191214d17019cf01a3670894c2fcae278e47b8
+sidecar_size=64
+sidecar=839153be44022c90878e72ab4c78c98f6d4095ef9bc001f43f66cd514094749d
+sidecar_is_hex=True
+match=False

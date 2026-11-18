@@ -1,0 +1,24 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU, Ubuntu 26.04
+Tree: 41fc0a5 + checksum-sidecar patch
+Fix commit: d9d3a1c (tested tree: 41fc0a5 + patch)
+No production code other than the sidecar exception was changed.
+
+# Build
+cd ~/vestige-sidecar && make -j4
+make -C tools -j4
+make test
+make check
+
+# LiME digest with the fix
+sudo insmod tripwire_lkm.ko block_modules=0 loud=0 deceive=1
+sudo insmod ~/LiME/src/lime-7.0.0-1014-gcp.ko \
+     path=/var/tmp/overall-lime/digest-fix.lime format=lime digest=sha256
+sudo rmmod lime; sudo rmmod tripwire_lkm
+sha256sum /var/tmp/overall-lime/digest-fix.lime
+cat /var/tmp/overall-lime/digest-fix.lime.sha256
+
+# LiME disk with the secret
+sudo insmod tripwire_lkm.ko block_modules=0 loud=0 deceive=1
+sudo insmod ~/LiME/src/lime-7.0.0-1014-gcp.ko \
+     path=/var/tmp/overall-lime/sidecar-lime.lime format=lime
+# grep secret; check size and EMiL header

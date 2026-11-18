@@ -479,11 +479,12 @@ tripwire: kernel_write [success] confirmed=1 kind=success sig=0x03
 content=present boundary=1 ... poisoned=4096
 ```
 
-The 32-byte LiME range header is passed through because it is recognised as
-the format header, not because of its size; every other export write is
-rewritten, including sub-page chunks. The image keeps its `EMiL` magic and the
-payload stays contained. A forged header remains a residual; the page-copy
-rewrite (R11) is the durable fix.
+The 32-byte LiME range header and LiME's hex digest sidecar are passed through
+because they are recognised as metadata, not because of their size; every other
+export write is rewritten, including sub-page chunks. The image keeps its
+`EMiL` magic and the sidecar remains a valid hex file; the payload stays
+contained. The sidecar still does not match the image (R11), and a forged
+metadata write remains a residual.
 
 The dump took 45 s with the response off and 57 s with it on — a 27% increase
 on this host, reported as an observation, not as the overhead result.

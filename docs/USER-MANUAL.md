@@ -247,11 +247,12 @@ operator-facing summary; where the two differ, the review has the detail.
   export path uses the same 64 KiB window. On the `kernel_write` disk export
   there is no fixed 64 KiB window: the leak is the pages before the first
   marker page.
-- The only export write passed through after confirmation is a complete
-  **32-byte LiME range header** (`EMiL`, version 1). Every other write is
-  rewritten, including 16-byte chunks; the canary is also detected across
-  chunks. A collector can forge that header; the durable fix is the page-copy
-  rewrite (R11).
+- The only export writes passed through after confirmation are a complete
+  **32-byte LiME range header** (`EMiL`, version 1) and LiME's ASCII-hex
+  **digest sidecar** (recognised by its digest suffix and hex content). Every
+  other write is rewritten, including 16-byte chunks; the canary is also
+  detected across chunks. A collector can forge either form; the durable fix
+  is the page-copy rewrite (R11).
 - `io_uring` can **open** a channel without the open hook. The read guard now
   also recognises learned channel inode identities, so a canonical channel
   opened and read through io_uring is refused. A process-memory inode first

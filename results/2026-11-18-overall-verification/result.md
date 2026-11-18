@@ -3,6 +3,9 @@
 **Date:** 2026-11-18
 **Host:** GCP `df-proj`, `7.0.0-1014-gcp` (4 vCPU), Ubuntu 26.04
 **Tree:** `41fc0a5` (current `main`)
+**Follow-up:** finding 2 (digest sidecar) was fixed after this run in
+`d9d3a1c`; see [`../2026-11-18-r3-digest-sidecar/result.md`](../2026-11-18-r3-digest-sidecar/result.md).
+
 **Method:** no code changes; rebuild from the exact commit, run the policy suite,
 the host matrix three times, each independent probe three times, then exercise
 path, export, io_uring, alias, device and process-memory routes with different
