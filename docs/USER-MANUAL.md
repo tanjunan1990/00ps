@@ -216,10 +216,13 @@ operator-facing summary; where the two differ, the review has the detail.
   `mmap`, `splice`, `sendfile` and `copy_file_range` on a bound fd are
   **refused**, not poisoned. `io_uring` reads of a bound or learned channel are also refused.
 - The binding follows the `struct file` and its inode, so `fork()`, `dup()` and
-  an fd passed over a unix socket are covered. It does **not** follow a
-  **reopen**: `/proc/self/fd/N`, `/proc/<pid>/fd/N`, a bind mount or a symlinked
-  path creates a new file object and is not bound. Path classification is
-  string-based; only the exact known paths are classified.
+  an fd passed over a unix socket are covered. A **reopen** through
+  `/proc/self/fd/N`, `/proc/<pid>/fd/N`, a bind mount or a symlinked path is
+  also recognised for canonical channels, because the read/mmap guard matches
+  the learned inode identity even though the new file object was not bound at
+  open. Path classification is still string-based; a first open of another
+  process's `/proc/<pid>/mem` through an alias, with no prior normal open, is
+  the residual.
 - The open-to-binding handoff is per-tgid: one pending bit in a 64-entry table.
   Two concurrent opens in the same thread group can race — a decoy open that
   returns first consumes the mark, and the channel fd is never bound. This is a

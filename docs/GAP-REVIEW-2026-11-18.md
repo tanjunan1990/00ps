@@ -44,7 +44,7 @@ means the problem is real but the stated mechanism is not.
 | R2 | Protection is per process, not per open; a decoy open steals it | **Fixed** | Yes: `2026-11-18-r2-open-race` | — |
 | R3 | Export writes below 256 B are never rewritten | **Fixed** | Yes: `2026-11-18-r3-small-writes` | Forged-header residual |
 | R4 | io_uring can open a channel without the open hook | **Fixed — canonical channels** | Yes: `2026-11-18-r4-io-uring-open` | Process-mem first-open residual |
-| R5 | Reopen via `/proc/self/fd/N` or a bind mount is unprotected | **Confirmed — open** | Path aliases acknowledged in the manual | Inode/alias identity; test |
+| R5 | Reopen via `/proc/self/fd/N` or a bind mount is unprotected | **Fixed — canonical channels** | Yes: `2026-11-18-r5-reopen-alias` | Process-mem first-alias residual |
 | R6 | eBPF, kdump/vmcore, DMA/hypervisor, hibernation/swap unhooked | **Confirmed — scope** | Yes: matrix R-COV-9/11; `ACQUISITION-METHODS.md` | Label only |
 | R7 | `/proc/<pid>` sweeps and `ss`-over-netlink are context, not acquisition | **Confirmed — scope** | Yes: matrix R-SCOPE-3 | Label only |
 | R8 | Export from a worker; LiME before sensor; first 64 KiB are leaks | **Confirmed — documented** | Yes: report §7; `2026-11-15-lime`; `2026-11-17-lime-tcp`; `2026-11-17-fmem` | State the prefix/window; optional output mark |
@@ -54,15 +54,17 @@ means the problem is real but the stated mechanism is not.
 | R12 | +9.5% open overhead; rate limiter drops records | **Confirmed — measured** | Yes: `2026-11-16-overhead`; matrix R-NF-1 | Move attribution after classification; ring buffer later |
 
 Count: eleven rows identify a real gap as described; R1 is accurate in
-substance but wrong about the mechanism. Five rows are open containment/safety
-work (R1–R5), one is a claim-integrity problem (R11), and six are already
-recorded or are deliberate scope boundaries (R6–R10, R12).
+substance but wrong about the mechanism. The five fix-now containment/safety
+rows (R1–R5) now have fixes and independent verification, with residuals stated
+in their sections. R11 remains a claim-integrity problem; R6–R10 and R12 are
+already recorded or are deliberate scope boundaries.
 
-On the original "When" column: R1–R5 are fix-now, with R1 first for kernel
-safety; R11 is also fix-now, before the report is submitted, because it changes
-what the report may claim; R10 is cheap hardening; R12 is later; R6–R9 are
-label/limitation work. R9 is a "decide" row: either build the decoy corpus or
-keep the stated limitation — do not claim indistinguishability in the meantime.
+On the original "When" column: R1–R5 were fix-now; all are now implemented and
+verified. R11 is still fix-now, before the report is submitted, because it
+changes what the report may claim; R10 is cheap hardening; R12 is later; R6–R9
+are label/limitation work. R9 is a "decide" row: either build the decoy corpus
+or keep the stated limitation — do not claim indistinguishability in the
+meantime.
 
 ---
 
@@ -272,6 +274,15 @@ stronger fix identifies the channel inode intrinsically (proc superblock +
 dentry name + inode) so a first open through an alias is caught too. Test a
 reopen through `/proc/self/fd/N` and a bind mount, each followed by a read of a
 planted secret.
+
+**Status 2026-11-18:** fixed in effect by the R4 identity table (`6a9e0bc`);
+no additional production code was needed. A reopen through `/proc/self/fd/N`,
+`/proc/<pid>/fd/N` or a bind mount now matches the learned kcore inode: the
+alias read is poisoned and `mmap` returns `EACCES`; the ordinary-file control
+stays readable. See
+[`../results/2026-11-18-r5-reopen-alias/result.md`](../results/2026-11-18-r5-reopen-alias/result.md).
+Residual: a first open of another process's `/proc/<pid>/mem` through an alias,
+with no prior normal open.
 
 ## R6 — Unhooked routes: confirmed as scope
 
@@ -509,8 +520,8 @@ record, per design rule 6. Add a negative test: an out-of-tree module writing a
   `ee8b21a`; the residual is a forged 32-byte header.
 - R4: the io_uring **open** path. Fixed in `6a9e0bc` for canonical channels;
   the residual is a first io_uring open of another process's mem.
-- R5: reopen/alias identity (the manual mentions path aliases; no open item
-  tracks the file-object reopen specifically).
+- R5: reopen/alias identity. Covered for canonical channels by the R4 identity
+  table; the residual is a first process-memory alias open.
 - R11: the report's digest claim contradicts both the implementation and the
   design's "planned P3" status. The matrix's NOT TESTED row is honest; the
   report draft is not.

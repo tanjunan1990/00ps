@@ -647,9 +647,10 @@ path route. The result is narrow, repeatable and bounded by what in-guest
 observation can see, and those bounds are stated rather than deferred.
 
 Three things remain open and are named as future work: a module resident before
-the sensor keeps a real prefix, descriptor duplication and path aliasing still
-escape the binding, and eBPF acquisition is detected only where the program load
-is visible.
+the sensor keeps a real prefix, a first process-memory open through an alias
+still escapes the pre-learned identity set, and eBPF acquisition is detected
+only where the program load is visible. Descriptor duplication and canonical
+path aliases are covered by the file-identity check.
 
 ---
 

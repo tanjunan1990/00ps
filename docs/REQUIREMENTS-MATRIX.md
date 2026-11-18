@@ -182,7 +182,8 @@ as stated; R1 is accurate in substance but describes the wrong mechanism. R1–R
 been fixed and verified in `results/2026-11-18-r1-*` and
 `results/2026-11-18-r3-small-writes/`. R4 (io_uring open) is fixed for
 canonical channels in `results/2026-11-18-r4-io-uring-open/`; R5
-(reopen/alias identity) and R11 (digest ordering) remain open. The adjacent `tw_rewrite()`
+(reopen/alias identity) is verified closed for canonical channels in
+`results/2026-11-18-r5-reopen-alias/`; R11 (digest ordering) remains open. The adjacent `tw_rewrite()`
 writable-buffer crash path found in the same pass is also unrepresented.
 R6–R10 and R12 map to R-COV-9/11, R-SCOPE-3, R-DEC-5/10, R-PER-1/R-STL-3 and
 R-NF-1. The verification and evidence are in

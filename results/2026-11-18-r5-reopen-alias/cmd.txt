@@ -1,0 +1,41 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU, Ubuntu 26.04
+Fix: 6a9e0bc (R4 file-identity table; no additional R5 production code)
+Tested tree: b2e9e15
+Pre-fix tree: 02cee3a (before the identity table)
+sha256(tw_main.c) local = VM = 623affbdcf4240f97ec650628dc2f218b35e8d43f903ada8a8e3d74497881912
+sha256(tests/host/reopen_probe.c) local = VM = bfa7fff6aea637d6a6c6cc482cff0d516fc9a8184f4ca81453369b36c126b435
+
+# Build
+cd ~/vestige-r5 && make -j4
+make -C tools -j4
+make test
+make check
+
+# Probe
+cc -O2 -std=gnu11 -Wall -Wextra -o reopen_probe tests/host/reopen_probe.c
+
+# Pre-fix (02cee3a): reopen via /proc/self/fd
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./reopen_probe self gap
+
+# Pre-fix: bind mount (target must be a file, not a directory)
+touch /tmp/r5-bind
+mount --bind /proc/kcore /tmp/r5-bind
+sudo ./reopen_probe bind /tmp/r5-bind gap
+umount /tmp/r5-bind
+
+# Fixed (b2e9e15)
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./reopen_probe self fixed
+sudo ./reopen_probe pid fixed
+sudo ./reopen_probe ordinary fixed
+mount --bind /proc/kcore /tmp/r5-bind
+sudo ./reopen_probe bind /tmp/r5-bind fixed
+umount /tmp/r5-bind
+
+# Regression
+sudo bash tests/host/run.sh
+sudo ./uring_open_probe fixed      # R4
+sudo ./open_race_probe fixed 10000 # R2
+sudo ./uaf_probe 30                # R1
+# R3 header fixture: lime_header=1 chunk=16; canary absent, header EMiL

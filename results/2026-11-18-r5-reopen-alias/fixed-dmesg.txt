@@ -1,0 +1,3 @@
+[1213475.604005] tripwire: learned 3 channel inode(s) for identity checks
+[1213475.736400] tripwire: poisoning reads on fd 3 by pid 132449 (reopen_probe)
+[1213475.766193] tripwire: poisoning reads on fd 3 by pid 132454 (reopen_probe)
