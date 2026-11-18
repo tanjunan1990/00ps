@@ -48,7 +48,7 @@ made here.
 |---|---|---|---|---|
 | R-COV-1 | `read`/`pread`/`readv`/`preadv2` on bound files poisoned | AVML, custom reader | secret absent, tool completes | MET (5/5 AVML) |
 | R-COV-2 | `mmap`/`splice`/`sendfile`/`copy_file_range` refused | `bypass_probe` | `-EACCES` | MET |
-| R-COV-3 | io_uring reads refused | `uring_probe` | `-EACCES` | MET |
+| R-COV-3 | io_uring reads refused, including a file opened through io_uring | `uring_open_probe`, `uring_probe` | `-EACCES` / poisoned | MET (bound and canonical-channel identity) |
 | R-COV-4 | Binding follows the file (fork, dup, inherited fd) | `bypass_probe` fork case | child refused, child reads junk | MET (1 run) |
 | R-COV-5 | File export (`kernel_write`) contained | LiME disk | secret absent, image valid | MET (3/3) |
 | R-COV-6 | Network export (`kernel_sendmsg`) contained | LiME tcp | secret absent, stream valid | MET (1/1) |
@@ -180,8 +180,9 @@ A 12-row external review was checked against the tree. Eleven rows are accurate
 as stated; R1 is accurate in substance but describes the wrong mechanism. R1–R3
 (file lifetime, per-tgid open race, and the <256-byte rewrite gate) have since
 been fixed and verified in `results/2026-11-18-r1-*` and
-`results/2026-11-18-r3-small-writes/`. R4–R5 (io_uring open, reopen/alias
-identity) and R11 (digest ordering) remain open. The adjacent `tw_rewrite()`
+`results/2026-11-18-r3-small-writes/`. R4 (io_uring open) is fixed for
+canonical channels in `results/2026-11-18-r4-io-uring-open/`; R5
+(reopen/alias identity) and R11 (digest ordering) remain open. The adjacent `tw_rewrite()`
 writable-buffer crash path found in the same pass is also unrepresented.
 R6–R10 and R12 map to R-COV-9/11, R-SCOPE-3, R-DEC-5/10, R-PER-1/R-STL-3 and
 R-NF-1. The verification and evidence are in

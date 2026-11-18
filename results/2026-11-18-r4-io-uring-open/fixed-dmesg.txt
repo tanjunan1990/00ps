@@ -1,0 +1,4 @@
+[1212709.682813] tripwire: learned 3 channel inode(s) for identity checks
+[1212709.794541] tripwire: io_uring read: refused on a channel file
+[1212709.817518] tripwire: io_uring [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=0 owner=vmlinux task=user:129235(uring_open_prob) ns:129235 auid=1002 ses=765 ns=4026531836/4026531832/4026531833/4026531839
+[1212709.817860] tripwire: io_uring [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=0 owner=vmlinux task=user:129235(uring_open_prob) ns:129235 auid=1002 ses=765 ns=4026531836/4026531832/4026531833/4026531839

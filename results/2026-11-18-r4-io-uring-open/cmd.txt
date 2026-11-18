@@ -1,0 +1,33 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU, Ubuntu 26.04
+Fix commit: 6a9e0bc "fix(r4): recognise learned channel inodes at read time"
+Pre-fix code: 02cee3a (R3 fix, no identity table)
+Tested source: 6a9e0bc; VM tree was 02cee3a + the 6a9e0bc patch.
+sha256(tw_main.c) local = VM = 623affbdcf4240f97ec650628dc2f218b35e8d43f903ada8a8e3d74497881912
+sha256(tests/host/uring_open_probe.c) local = VM = b9649d1b1540a2b068b7ef63bcb4310dcba2524109d4d3e690eed664afc3cfae
+
+# Build
+cd ~/vestige-r4b && make -j4
+make -C tools -j4
+make test
+make check
+
+# Compile probes
+cc -O2 -std=gnu11 -Wall -Wextra -o uring_open_probe tests/host/uring_open_probe.c -luring
+cc -O2 -std=gnu11 -Wall -Wextra -o uring_probe tests/host/uring_probe.c -luring
+cc -O2 -std=gnu11 -pthread -Wall -Wextra -o bypass_probe tests/host/bypass_probe.c
+
+# Pre-fix (02cee3a): open and read kcore through io_uring
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./uring_open_probe gap
+
+# Fixed (6a9e0bc)
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./uring_open_probe fixed
+sudo ./uring_probe              # normal open + io_uring read
+sudo ./bypass_probe             # mmap/splice/fork guard
+sudo ./open_race_probe fixed 10000
+sudo ./uaf_probe 30
+
+# Regression
+sudo bash tests/host/run.sh
+# R3 header regression: lime_header=1, chunk=16; canary absent, header EMiL

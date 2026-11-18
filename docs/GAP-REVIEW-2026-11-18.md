@@ -40,10 +40,10 @@ means the problem is real but the stated mechanism is not.
 
 | # | Claim, shortened | Verdict | Already recorded? | Remaining work |
 |---|---|---|---|---|
-| R1 | A closed file is remembered; a close races the read hook; oops | **Partly — restate** | No — the result notes stale entries are untested, but not the UAF | Fix reference lifetime; test close race |
-| R2 | Protection is per process, not per open; a decoy open steals it | **Confirmed — open** | No | Per-open token; two-thread test |
-| R3 | Export writes below 256 B are never rewritten | **Confirmed — open** | Design records the trade-off; C6 tests detection only | Header-aware rewrite; 16-byte test |
-| R4 | io_uring can open a channel without the open hook | **Confirmed — open** | `2026-11-17-io-uring` tests only a normally opened fd | Hook the io_uring open, or check by inode |
+| R1 | A closed file is remembered; a close races the read hook; oops | **Fixed — restate** | Yes: `2026-11-18-r1-fix-*` | KASAN proof still outstanding |
+| R2 | Protection is per process, not per open; a decoy open steals it | **Fixed** | Yes: `2026-11-18-r2-open-race` | — |
+| R3 | Export writes below 256 B are never rewritten | **Fixed** | Yes: `2026-11-18-r3-small-writes` | Forged-header residual |
+| R4 | io_uring can open a channel without the open hook | **Fixed — canonical channels** | Yes: `2026-11-18-r4-io-uring-open` | Process-mem first-open residual |
 | R5 | Reopen via `/proc/self/fd/N` or a bind mount is unprotected | **Confirmed — open** | Path aliases acknowledged in the manual | Inode/alias identity; test |
 | R6 | eBPF, kdump/vmcore, DMA/hypervisor, hibernation/swap unhooked | **Confirmed — scope** | Yes: matrix R-COV-9/11; `ACQUISITION-METHODS.md` | Label only |
 | R7 | `/proc/<pid>` sweeps and `ss`-over-netlink are context, not acquisition | **Confirmed — scope** | Yes: matrix R-SCOPE-3 | Label only |
@@ -229,6 +229,16 @@ known-channel inode identity that `io_read` checks (the same identity work as
 R5). Test `IORING_OP_OPENAT` of `/proc/kcore` followed by `IORING_OP_READ`, with
 a planted secret and an ordinary-file control. The existing result also notes
 that `READ_FIXED` and `READ_MULTISHOT` were not exercised individually.
+
+**Status 2026-11-18:** fixed in `6a9e0bc` for the canonical channels. The module
+learns `/proc/kcore`, `/dev/mem`, `/dev/crash` and `/dev/fmem` inode identities
+before arming hooks, and records every normal channel open; the read and guard
+paths use `tw_file_is_channel()` (bound or learned). io_uring open+read now
+returns `-EACCES`; a normal read of an io_uring-opened kcore is poisoned;
+ordinary io_uring files still work. Host matrix 33/33; R1/R2/R3 regressions
+pass. Residual: a first io_uring open of another process's `/proc/<pid>/mem`
+is not pre-learned. See
+[`../results/2026-11-18-r4-io-uring-open/result.md`](../results/2026-11-18-r4-io-uring-open/result.md).
 
 ## R5 — Reopen/alias: binding is per `struct file`, classification is per path string
 
@@ -497,8 +507,8 @@ record, per design rule 6. Add a negative test: an out-of-tree module writing a
 - R3: the 256-byte response gate as a containment bypass (the design records
   the trade-off, but no requirement row treats it as a bypass). Fixed in
   `ee8b21a`; the residual is a forged 32-byte header.
-- R4: the io_uring **open** path (the existing io_uring row covers reads of a
-  bound fd only).
+- R4: the io_uring **open** path. Fixed in `6a9e0bc` for canonical channels;
+  the residual is a first io_uring open of another process's mem.
 - R5: reopen/alias identity (the manual mentions path aliases; no open item
   tracks the file-object reopen specifically).
 - R11: the report's digest claim contradicts both the implementation and the

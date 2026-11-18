@@ -364,11 +364,11 @@ Generated from the source at submission; the table below is the current set.]*
 | `__x64_sys_readv`, `preadv`, `preadv2` | kretprobe | rewrite iovecs | implemented |
 | `kernel_write` (fallback `__kernel_write`) | kprobe | file export boundary, rewrite | implemented, deceptive (pre-armed) |
 | `kernel_sendmsg` | kprobe | network export boundary, rewrite | implemented, deceptive (stream window) |
-| `__x64_sys_mmap`, `splice`, `sendfile64`, `copy_file_range` | kprobe | refuse mapping / kernel-side copy of a bound file | implemented (`-EACCES`) |
+| `__x64_sys_mmap`, `splice`, `sendfile64`, `copy_file_range` | kprobe | refuse mapping / kernel-side copy of a bound or learned channel | implemented (`-EACCES`) |
 | page-copy primitive | kprobe | export deception | planned |
 | `do_init_module`, `load_module` | kprobe | module-load evidence, blocking | implemented |
 | `__x64_sys_process_vm_readv` | kprobe | detect only | detect only (armed) |
-| `io_read` | kprobe | io_uring reads | refuse when the file is bound (EACCES) |
+| `io_read` | kprobe | io_uring reads | refuse when the file is bound or its inode is a learned channel (EACCES) |
 | `bpf()` / LSM program load | kprobe / LSM | eBPF attempt | planned |
 
 **A design assumption the host falsified.** The 2026-09-25 design armed the

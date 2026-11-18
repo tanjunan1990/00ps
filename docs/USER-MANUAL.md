@@ -214,7 +214,7 @@ operator-facing summary; where the two differ, the review has the detail.
 
 - Read poisoning covers `read`, `pread64`, `readv`, `preadv` and `preadv2`.
   `mmap`, `splice`, `sendfile` and `copy_file_range` on a bound fd are
-  **refused**, not poisoned. `io_uring` reads of a bound fd are also refused.
+  **refused**, not poisoned. `io_uring` reads of a bound or learned channel are also refused.
 - The binding follows the `struct file` and its inode, so `fork()`, `dup()` and
   an fd passed over a unix socket are covered. It does **not** follow a
   **reopen**: `/proc/self/fd/N`, `/proc/<pid>/fd/N`, a bind mount or a symlinked
@@ -249,9 +249,10 @@ operator-facing summary; where the two differ, the review has the detail.
   rewritten, including 16-byte chunks; the canary is also detected across
   chunks. A collector can forge that header; the durable fix is the page-copy
   rewrite (R11).
-- `io_uring` can **open** a channel without the open hook. The read refusal
-  only sees files already bound, so a fully io_uring open-and-read acquisition
-  is not covered.
+- `io_uring` can **open** a channel without the open hook. The read guard now
+  also recognises learned channel inode identities, so a canonical channel
+  opened and read through io_uring is refused. A process-memory inode first
+  opened through io_uring, with no prior normal open, is still a residual.
 - With `digest=<alg>`, LiME hashes the buffer before `kernel_write`, so a
   rewritten export disagrees with its sidecar. The digest is therefore a
   tamper tell, not a self-consistent image; the report must not claim a
