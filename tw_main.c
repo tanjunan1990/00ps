@@ -1402,11 +1402,13 @@ MODULE_PARM_DESC(deceive,
 #define TW_DECEIVE_WINDOW (300 * HZ)
 
 /* LiME writes a 32-byte range header ("EMiL", version, start/end address)
- * before each System RAM range.  That header is the only export write passed
- * through once the actor is marked; every other write is rewritten, including
- * sub-page chunks.  A collector can forge this header -- the durable fix is
- * the page-copy rewrite (R11) -- but a size threshold cannot: it treats every
- * small payload write as metadata. */
+ * before each System RAM range, and a hex digest sidecar after the dump.
+ * Both are metadata, not memory.  Once the actor is marked, only those two
+ * forms pass; every other write is rewritten, including sub-page chunks.
+ *
+ * A collector can forge either form -- the durable fix is the page-copy
+ * rewrite (R11) -- but a size threshold cannot distinguish metadata from a
+ * 16-byte payload, which was the R3 bypass. */
 #define TW_LIME_HEADER_LEN 32
 #define TW_LIME_MAGIC      0x4c694d45u
 
@@ -1460,6 +1462,64 @@ static bool tw_is_lime_range_header(const void *buf, size_t count)
 	return version == 1;
 }
 
+static bool tw_is_hex(const u8 *p, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		u8 c = p[i];
+
+		if (!((c >= '0' && c <= '9') ||
+		      (c >= 'a' && c <= 'f') ||
+		      (c >= 'A' && c <= 'F')))
+			return false;
+	}
+	return true;
+}
+
+static bool tw_has_suffix(const char *s, const char *suffix)
+{
+	size_t sl = strlen(s), fl = strlen(suffix);
+
+	return sl >= fl && !strcmp(s + sl - fl, suffix);
+}
+
+/* LiME's ldigest_write_disk() writes the digest as one ASCII-hex buffer to
+ * "<dump-path>.<algorithm>".  Preserve that metadata write so the sidecar is
+ * a valid digest file; whether the digest matches the image is R11's separate
+ * problem.  The file name and hex shape are both required, so a normal dump
+ * write cannot match accidentally.  A collector can still forge them; that
+ * is a stated residual, not a claim of format-proof binding. */
+static bool tw_is_lime_digest_sidecar(const struct file *file,
+				      const void *buf, size_t count)
+{
+	static const char * const suffixes[] = {
+		".md5", ".sha1", ".sha224", ".sha256", ".sha384", ".sha512",
+		".sha3-224", ".sha3-256", ".sha3-384", ".sha3-512",
+	};
+	const char *name;
+	u8 tmp[128];
+	size_t i;
+
+	if (!file || !file->f_path.dentry || count > sizeof(tmp))
+		return false;
+	if (count != 32 && count != 40 && count != 56 &&
+	    count != 64 && count != 96 && count != 128)
+		return false;
+
+	name = (const char *)file->f_path.dentry->d_name.name;
+	for (i = 0; i < ARRAY_SIZE(suffixes); i++) {
+		if (tw_has_suffix(name, suffixes[i]))
+			break;
+	}
+	if (i == ARRAY_SIZE(suffixes))
+		return false;
+
+	if (copy_from_kernel_nofault(tmp, buf, count))
+		return false;
+	return tw_is_hex(tmp, count);
+}
+
 /* Replace n bytes of the caller's buffer with random bytes.  memcpy rather than
  * copy_to_kernel_nofault: the latter is not exported on 7.0, so linking it
  * would make the module refuse to load.  The destination is a collector's own
@@ -1485,6 +1545,7 @@ static size_t tw_rewrite(void *buf, size_t n)
  *                        loff_t *pos)  -- rdi, rsi, rdx, rcx on x86_64. */
 static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 {
+	struct file *file = (struct file *)regs->di;
 	const void *buf = (const void *)regs->si;
 	size_t count = (size_t)regs->dx;
 	struct tw_canary_state *st;
@@ -1541,7 +1602,8 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 		if (d.confirmed)
 			tw_mark_deceptive(a.tgid);
 		if ((d.confirmed || tw_is_deceptive(a.tgid)) &&
-		    !tw_is_lime_range_header(buf, count))
+		    !tw_is_lime_range_header(buf, count) &&
+		    !tw_is_lime_digest_sidecar(file, buf, count))
 			poisoned = tw_rewrite((void *)buf, count);
 	}
 
