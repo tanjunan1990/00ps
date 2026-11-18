@@ -1,0 +1,13 @@
+# Control: sensor unloaded, digest requested.
+sudo rmmod lime 2>/dev/null; sudo rmmod tripwire_lkm 2>/dev/null
+sudo insmod ~/LiME/src/lime-$(uname -r).ko path=/var/tmp/dig_ctl.lime format=lime digest=sha256
+sudo rmmod lime
+
+# Test: sensor loaded in deception mode.
+sudo insmod ~/ja-poc/tripwire_lkm.ko block_modules=0
+sudo insmod ~/LiME/src/lime-$(uname -r).ko path=/var/tmp/dig_test.lime format=lime digest=sha256
+sudo rmmod lime
+
+# Compare the image hash with LiME's own sidecar (image path + ".sha256").
+sha256sum /var/tmp/dig_ctl.lime; cat /var/tmp/dig_ctl.lime.sha256
+sha256sum /var/tmp/dig_test.lime; cat /var/tmp/dig_test.lime.sha256
