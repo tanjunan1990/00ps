@@ -1,0 +1,32 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU, Ubuntu 26.04
+Fix commit: 1820f68 "fix(r2): bind each open from its own kretprobe instance"
+Pre-fix tree: e553cd2 (old per-tgid pending mark)
+Tested source: 1820f68; VM tree was e553cd2 + the 1820f68 patch.
+sha256(tw_main.c) local = VM = ed78b3f12e85e2f23def75dde627c6aecf8806ac4390ccc3daf872bbb5fe782a
+
+# Build and tests
+cd ~/vestige-r2 && make -j4
+make -C tools -j4
+make test
+make check
+
+# Compile the race probe
+cc -O2 -std=gnu11 -pthread -Wall -Wextra -o open_race_probe tests/host/open_race_probe.c
+
+# Pre-fix: old per-tgid pending
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./open_race_probe gap 20000
+
+# Fixed: per-invocation kretprobe context
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./open_race_probe fixed 20000
+sudo ./open_race_probe fixed 100000
+
+# Control: sensor unloaded
+sudo rmmod tripwire_lkm
+sudo ./open_race_probe fixed 5000
+
+# Regression: full host matrix and R1 UAF probe
+sudo bash tests/host/run.sh
+sudo ./uaf_probe 30
+sudo dmesg | grep -Ei 'BUG:|KASAN|KFENCE|Oops|general protection|use-after-free|WARNING'

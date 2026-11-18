@@ -160,6 +160,13 @@ construction and removes the cross-process collision as well. Test with two
 threads, a decoy open forced to return first, and a control where the channel
 open is not raced.
 
+**Status 2026-11-18:** fixed in `1820f68`. `tw_krp_open` now has an
+`entry_handler` and per-instance `struct open_ctx`; the per-tgid `pends`
+table is gone. The decoy-open race hit **19,999 / 20,000** iterations before
+the change and **0 / 20,000**, then **0 / 100,000**, after it. Full host
+matrix 33/33 and R1's 30 s UAF probe pass. See
+[`../results/2026-11-18-r2-open-race/result.md`](../results/2026-11-18-r2-open-race/result.md).
+
 ## R3 — Small writes: 256-byte rewrite gate
 
 **Claim.** For kernel exports, only writes of 256 bytes or more are rewritten.
