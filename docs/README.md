@@ -17,6 +17,7 @@ them will mislead you.
 | Document | What it is |
 |---|---|
 | [REQUIREMENTS.md](REQUIREMENTS.md) | **The governing document.** Scope, rules, what counts as done, and the single list of open items. |
+| [REQUIREMENTS-MATRIX.md](REQUIREMENTS-MATRIX.md) | **Requirement-by-requirement status.** IDs, test method, pass criterion, measured state — including deception, stealth and persistence (2026-11-18, extends REQUIREMENTS.md). |
 | [IMPLEMENTATION-BASELINE.md](IMPLEMENTATION-BASELINE.md) | What the code does today, and exactly where its gaps are. |
 | [PLANNING.md](PLANNING.md) | The plan in plain language. |
 | [DESIGN-NOTES.md](DESIGN-NOTES.md) | Decision record: what each section decided, what was rejected, and why. The spec defers here for reasoning. |
