@@ -63,6 +63,7 @@
 #include <linux/fs.h>
 #include <linux/fdtable.h>
 #include <linux/rcupdate.h>
+#include <linux/atomic.h>
 #include <linux/ptrace.h>
 
 /* The installed headers omit <linux/tainted.h> on 7.0, but struct module
@@ -141,9 +142,10 @@ struct open_how_ {
 /* real.  Keyed by the file, a child, a dup, and an fd passed over a   */
 /* unix socket are all the same binding.                               */
 /*                                                                     */
-/* No reference is taken.  An entry is a hint: it matches only the     */
-/* same file address and the same inode, so a freed-and-reused address */
-/* that now belongs to an ordinary file does not match.                */
+/* The table holds no reference: an entry is a hint, matched by the     */
+/* same file address and inode. The lookup pins the file for the        */
+/* duration of the check, so a concurrent close cannot free it while    */
+/* the module is reading it.                                           */
 /* ------------------------------------------------------------------ */
 
 static bool poison = true;
@@ -174,14 +176,23 @@ module_param(loud, bool, 0644);
 MODULE_PARM_DESC(loud, "1 = print every record without rate limiting (test only)");
 
 
-/* Resolve an fd to its struct file.  Walks current->files inline rather
- * than calling fget(): fget() is not exported to modules, and this path must
- * not take a reference -- the binding is a hint about a file, not a hold. */
-static struct file *tw_fd_file(int fd)
+/* Resolve an fd to its struct file and PIN it.
+ *
+ * fget() is not exported to modules, so this walks current->files under RCU
+ * and then takes its own reference with atomic_long_inc_not_zero().  The
+ * caller MUST fput() the returned file.
+ *
+ * Why the reference is not optional: the fd table's reference can disappear
+ * (another thread closes the fd) at any point after the RCU section.  Without
+ * our own reference, the file can be freed while the caller is still using
+ * it -- a use-after-free that oopses the host, not a stale hint.  Returning
+ * NULL means the file was already being freed; treat it as "not a channel".
+ */
+static struct file *tw_fd_file_ref(int fd)
 {
 	struct files_struct *files = current->files;
 	struct fdtable *fdt;
-	struct file *file = NULL;
+	struct file *file = NULL, *ret = NULL;
 
 	if (!files || fd < 0)
 		return NULL;
@@ -190,8 +201,10 @@ static struct file *tw_fd_file(int fd)
 	fdt = files_fdtable(files);
 	if (fd < fdt->max_fds)
 		file = rcu_dereference_raw(fdt->fd[fd]);
+	if (file && atomic_long_inc_not_zero(&file->f_count))
+		ret = file;
 	rcu_read_unlock();
-	return file;
+	return ret;
 }
 
 #define PEND_SLOTS    64
@@ -631,12 +644,13 @@ static int tw_ret_open(struct kretprobe_instance *ri, struct pt_regs *regs)
 	pid_t tgid = task_tgid_nr(current);
 
 	if (fd >= 0 && poison_take_pending(tgid)) {
-		struct file *file = tw_fd_file((int)fd);
+		struct file *file = tw_fd_file_ref((int)fd);
 
 		if (file) {
 			poison_add(file);
 			pr_warn("tripwire: poisoning reads on fd %ld by pid %d (%s)\n",
 				fd, tgid, current->comm);
+			fput(file);
 		}
 	}
 	return 0;
@@ -682,12 +696,15 @@ static int tw_read_entry_common(struct kretprobe_instance *ri,
 {
 	struct read_ctx *ctx = (struct read_ctx *)ri->data;
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	struct file *file = tw_fd_file((int)sregs->di);
+	struct file *file = tw_fd_file_ref((int)sregs->di);
 
-	if (!poison_is_channel(file))
+	if (!poison_is_channel(file)) {
+		if (file)
+			fput(file);
 		return 1;			/* skip the return handler */
+	}
 	ctx->buf = (void __user *)sregs->si;
-	ctx->file = file;
+	ctx->file = file;			/* pinned until tw_read_ret */
 	ctx->off = off;
 	return 0;
 }
@@ -732,6 +749,12 @@ static int tw_read_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 			junkify((u8 __user *)ctx->buf + skip, n - skip);
 		}
 	}
+
+	/* Drop the reference taken at entry.  The read has returned, so the
+	 * file's contents are no longer needed; this may schedule the final
+	 * fput, which is safe in a kretprobe handler. */
+	if (ctx->file)
+		fput(ctx->file);
 	return 0;
 }
 
@@ -804,13 +827,16 @@ static int tw_iov_entry_common(struct kretprobe_instance *ri,
 {
 	struct iov_ctx *ctx = (struct iov_ctx *)ri->data;
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	struct file *file = tw_fd_file((int)sregs->di);
+	struct file *file = tw_fd_file_ref((int)sregs->di);
 
-	if (!poison_is_channel(file))
+	if (!poison_is_channel(file)) {
+		if (file)
+			fput(file);
 		return 1;
+	}
 	ctx->iov = (const struct iovec __user *)sregs->si;
 	ctx->iovcnt = (int)sregs->dx;
-	ctx->file = file;
+	ctx->file = file;			/* pinned until tw_iov_ret */
 	ctx->off = off;
 	return 0;
 }
@@ -862,6 +888,9 @@ static int tw_iov_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		}
 		junkify_iov(ctx->iov, ctx->iovcnt, start, n);
 	}
+
+	if (ctx->file)
+		fput(ctx->file);
 	return 0;
 }
 
@@ -1050,10 +1079,14 @@ static int tw_deny_redirect(struct pt_regs *regs, const char *route)
 static int tw_pre_mmap(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	struct file *file = tw_fd_file((int)sregs->r8);
+	struct file *file = tw_fd_file_ref((int)sregs->r8);
 
-	if (!poison_is_channel(file))
+	if (!poison_is_channel(file)) {
+		if (file)
+			fput(file);
 		return 0;
+	}
+	fput(file);
 	return tw_deny_redirect(regs, "mmap");
 }
 
@@ -1061,10 +1094,14 @@ static int tw_pre_mmap(struct kprobe *p, struct pt_regs *regs)
 static int tw_pre_splice(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	struct file *file = tw_fd_file((int)sregs->di);
+	struct file *file = tw_fd_file_ref((int)sregs->di);
 
-	if (!poison_is_channel(file))
+	if (!poison_is_channel(file)) {
+		if (file)
+			fput(file);
 		return 0;
+	}
+	fput(file);
 	return tw_deny_redirect(regs, "splice");
 }
 
@@ -1072,10 +1109,14 @@ static int tw_pre_splice(struct kprobe *p, struct pt_regs *regs)
 static int tw_pre_sendfile(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	struct file *file = tw_fd_file((int)sregs->si);
+	struct file *file = tw_fd_file_ref((int)sregs->si);
 
-	if (!poison_is_channel(file))
+	if (!poison_is_channel(file)) {
+		if (file)
+			fput(file);
 		return 0;
+	}
+	fput(file);
 	return tw_deny_redirect(regs, "sendfile");
 }
 
@@ -1083,10 +1124,14 @@ static int tw_pre_sendfile(struct kprobe *p, struct pt_regs *regs)
 static int tw_pre_copy_file_range(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
-	struct file *file = tw_fd_file((int)sregs->di);
+	struct file *file = tw_fd_file_ref((int)sregs->di);
 
-	if (!poison_is_channel(file))
+	if (!poison_is_channel(file)) {
+		if (file)
+			fput(file);
 		return 0;
+	}
+	fput(file);
 	return tw_deny_redirect(regs, "copy_file_range");
 }
 
