@@ -1,0 +1,43 @@
+make: Entering directory '/home/junan/vestige-r3/tools'
+make -C /lib/modules/7.0.0-1014-gcp/build M=/home/junan/vestige-r3/tools modules
+make[1]: Entering directory '/usr/src/linux-headers-7.0.0-1014-gcp'
+make[2]: Entering directory '/home/junan/vestige-r3/tools'
+warning: the compiler differs from the one used to build the kernel
+  The kernel was built by: x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+  You are using:           gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+  CC [M]  tw_fixture.o
+In file included from /usr/src/linux-headers-7.0.0-1014-gcp/include/asm-generic/bug.h:31,
+                 from /usr/src/linux-headers-7.0.0-1014-gcp/arch/x86/include/asm/bug.h:195,
+                 from /usr/src/linux-headers-7.0.0-1014-gcp/arch/x86/include/asm/alternative.h:9,
+                 from /usr/src/linux-headers-7.0.0-1014-gcp/arch/x86/include/asm/barrier.h:5,
+                 from /usr/src/linux-headers-7.0.0-1014-gcp/include/linux/list.h:11,
+                 from /usr/src/linux-headers-7.0.0-1014-gcp/include/linux/module.h:12,
+                 from tw_fixture.c:42:
+tw_fixture.c: In function ‘tw_export’:
+/usr/src/linux-headers-7.0.0-1014-gcp/include/linux/kern_levels.h:5:25: warning: format ‘%u’ expects argument of type ‘unsigned int’, but argument 2 has type ‘long unsigned int’ [-Wformat=]
+    5 | #define KERN_SOH        "\001"          /* ASCII Start Of Header */
+      |                         ^~~~~~
+/usr/src/linux-headers-7.0.0-1014-gcp/include/linux/printk.h:483:25: note: in definition of macro ‘printk_index_wrap’
+  483 |                 _p_func(_fmt, ##__VA_ARGS__);                           \
+      |                         ^~~~
+/usr/src/linux-headers-7.0.0-1014-gcp/include/linux/printk.h:584:9: note: in expansion of macro ‘printk’
+  584 |         printk(KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
+      |         ^~~~~~
+/usr/src/linux-headers-7.0.0-1014-gcp/include/linux/kern_levels.h:14:25: note: in expansion of macro ‘KERN_SOH’
+   14 | #define KERN_INFO       KERN_SOH "6"    /* informational */
+      |                         ^~~~~~~~
+/usr/src/linux-headers-7.0.0-1014-gcp/include/linux/printk.h:584:16: note: in expansion of macro ‘KERN_INFO’
+  584 |         printk(KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
+      |                ^~~~~~~~~
+tw_fixture.c:124:17: note: in expansion of macro ‘pr_info’
+  124 |                 pr_info("tw_fixture: exported %u bytes in %u-byte chunks\n",
+      |                 ^~~~~~~
+  MODPOST Module.symvers
+  CC [M]  tw_fixture.mod.o
+  CC [M]  .module-common.o
+  LD [M]  tw_fixture.ko
+  BTF [M] tw_fixture.ko
+Skipping BTF generation for tw_fixture.ko due to unavailability of vmlinux
+make[2]: Leaving directory '/home/junan/vestige-r3/tools'
+make[1]: Leaving directory '/usr/src/linux-headers-7.0.0-1014-gcp'
+make: Leaving directory '/home/junan/vestige-r3/tools'

@@ -177,13 +177,15 @@ P4 cannot be claimed.
 ## 10. External gap review (2026-11-18)
 
 A 12-row external review was checked against the tree. Eleven rows are accurate
-as stated; R1 is accurate in substance but describes the wrong mechanism. R1–R5
-(file lifetime, per-tgid open race, the <256-byte rewrite gate, io_uring open,
-and reopen/alias identity) and R11 (digest ordering) are not yet rows in this
-matrix and are open. The adjacent `tw_rewrite()` writable-buffer crash path
-found in the same pass is also unrepresented. R6–R10 and R12 map to R-COV-9/11,
-R-SCOPE-3, R-DEC-5/10, R-PER-1/R-STL-3 and R-NF-1. The verification and
-evidence are in [GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md).
+as stated; R1 is accurate in substance but describes the wrong mechanism. R1–R3
+(file lifetime, per-tgid open race, and the <256-byte rewrite gate) have since
+been fixed and verified in `results/2026-11-18-r1-*` and
+`results/2026-11-18-r3-small-writes/`. R4–R5 (io_uring open, reopen/alias
+identity) and R11 (digest ordering) remain open. The adjacent `tw_rewrite()`
+writable-buffer crash path found in the same pass is also unrepresented.
+R6–R10 and R12 map to R-COV-9/11, R-SCOPE-3, R-DEC-5/10, R-PER-1/R-STL-3 and
+R-NF-1. The verification and evidence are in
+[GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md).
 
 Ethics note: persistence plus stealth is rootkit-shaped. The report should say
 plainly that this is a lab prototype for authorised testing, and the manual

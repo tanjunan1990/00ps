@@ -195,6 +195,16 @@ format-aware exception: pass through a write that is recognisably LiME's
 write once the actor is marked. Test a 16-byte-chunk export of a page
 containing a planted secret and assert zero copies with the header still valid.
 
+**Status 2026-11-18:** fixed in `ee8b21a`. The 256-byte gate is gone; only a
+complete 32-byte LiME range header is passed, and every other write is
+rewritten. With a real header followed by 16-byte payload writes, the canary
+was present before the fix and absent after it; the header stayed `EMiL` and
+the size stayed 4128. A no-header 16-byte payload and a single 4 KiB write were
+also contained. Host matrix 33/33; R1/R2 regressions pass. Residual: a forged
+header is still a content-based exception; the page-copy rewrite (R11) is the
+durable fix. See
+[`../results/2026-11-18-r3-small-writes/result.md`](../results/2026-11-18-r3-small-writes/result.md).
+
 ## R4 — io_uring open: only reads of already-bound files are refused
 
 **Claim.** io_uring can open `/proc/kcore` without the normal open hook. Open
@@ -485,7 +495,8 @@ record, per design rule 6. Add a negative test: an out-of-tree module writing a
   file-binding result notes stale entries are untested, but not the UAF).
 - R2: the per-tgid pending race against a decoy open.
 - R3: the 256-byte response gate as a containment bypass (the design records
-  the trade-off, but no requirement row treats it as a bypass).
+  the trade-off, but no requirement row treats it as a bypass). Fixed in
+  `ee8b21a`; the residual is a forged 32-byte header.
 - R4: the io_uring **open** path (the existing io_uring row covers reads of a
   bound fd only).
 - R5: reopen/alias identity (the manual mentions path aliases; no open item

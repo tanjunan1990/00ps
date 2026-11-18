@@ -244,9 +244,11 @@ operator-facing summary; where the two differ, the review has the detail.
   export path uses the same 64 KiB window. On the `kernel_write` disk export
   there is no fixed 64 KiB window: the leak is the pages before the first
   marker page.
-- Exporter writes below **256 bytes** are never rewritten, even after
-  confirmation. A collector writing 16-byte chunks receives real memory; the
-  canary is still detected across the chunks, so the actor is recorded.
+- The only export write passed through after confirmation is a complete
+  **32-byte LiME range header** (`EMiL`, version 1). Every other write is
+  rewritten, including 16-byte chunks; the canary is also detected across
+  chunks. A collector can forge that header; the durable fix is the page-copy
+  rewrite (R11).
 - `io_uring` can **open** a channel without the open hook. The read refusal
   only sees files already bound, so a fully io_uring open-and-read acquisition
   is not covered.

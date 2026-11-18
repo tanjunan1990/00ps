@@ -1,0 +1,27 @@
+[1211551.658487] tripwire: kernel module loading: tw_fixture (by pid 123166 insmod)
+[1211551.658502] tw_fixture: loaded (mode=0 ptr=ffff888c1c41c000 len=4096 chunk=16 pad=0 delay_s=0)
+[1211551.658534] tw_fixture: copied 4096 bytes from ffff888c1c41c000 at offset 32
+[1211551.658630] tripwire: kernel_write [success] confirmed=1 kind=success sig=0x03 content=present boundary=1 ctx=0(0x0) poisoned=0 owner=vmlinux task=user:123166(insmod) ns:123166 auid=1002 ses=714 ns=4026531836/4026531832/4026531833/4026531839
+[1211551.662197] tw_fixture: exported 4096 bytes in 16-byte chunks
+[1211551.682613] tw_fixture: unloaded
+[1211551.735383] tripwire: kernel module loading: tw_fixture (by pid 123176 insmod)
+[1211551.735397] tripwire: out-of-tree module tw_fixture -- export response pre-armed for pid 123176
+[1211551.735428] tw_fixture: loaded (mode=0 ptr=ffff888c1c41c000 len=4096 chunk=16 pad=0 delay_s=0)
+[1211551.735436] tw_fixture: copied 4096 bytes from ffff888c1c41c000 at offset 32
+[1211551.735526] tripwire: kernel_write [success] confirmed=1 kind=success sig=0x03 content=present boundary=1 ctx=0(0x0) poisoned=16 owner=vmlinux task=user:123176(insmod) ns:123176 auid=1002 ses=714 ns=4026531836/4026531832/4026531833/4026531839
+[1211551.740008] tw_fixture: exported 4096 bytes in 16-byte chunks
+[1211551.761492] tw_fixture: unloaded
+[1211551.799611] tripwire: kernel module loading: tw_fixture (by pid 123182 insmod)
+[1211551.799629] tripwire: out-of-tree module tw_fixture -- export response pre-armed for pid 123182
+[1211551.799663] tw_fixture: loaded (mode=0 ptr=ffff888c1c41c000 len=4096 chunk=16 pad=0 delay_s=0)
+[1211551.799669] tw_fixture: copied 4096 bytes from ffff888c1c41c000 at offset 0
+[1211551.799748] tripwire: kernel_write [success] confirmed=1 kind=success sig=0x03 content=present boundary=1 ctx=0(0x0) poisoned=16 owner=vmlinux task=user:123182(insmod) ns:123182 auid=1002 ses=714 ns=4026531836/4026531832/4026531833/4026531839
+[1211551.803519] tw_fixture: exported 4096 bytes in 16-byte chunks
+[1211551.823771] tw_fixture: unloaded
+[1211551.860109] tripwire: kernel module loading: tw_fixture (by pid 123188 insmod)
+[1211551.860128] tripwire: out-of-tree module tw_fixture -- export response pre-armed for pid 123188
+[1211551.860175] tw_fixture: loaded (mode=0 ptr=ffff888c1c41c000 len=4096 chunk=0 pad=0 delay_s=0)
+[1211551.860194] tw_fixture: copied 4096 bytes from ffff888c1c41c000 at offset 32
+[1211551.860342] tripwire: kernel_write [success] confirmed=1 kind=success sig=0x03 content=present boundary=1 ctx=0(0x0) poisoned=4096 owner=vmlinux task=user:123188(insmod) ns:123188 auid=1002 ses=714 ns=4026531836/4026531832/4026531833/4026531839
+[1211551.860354] tw_fixture: exported 4096 bytes in one write (4096)
+[1211551.886826] tw_fixture: unloaded

@@ -1,0 +1,38 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU, Ubuntu 26.04
+Fix commit: ee8b21a "fix(r3): rewrite every export write except a full LiME header"
+Pre-fix code: 21f1ed4 (R2 fix, old 256-byte rewrite gate)
+Tested source: ee8b21a; VM tree was 21f1ed4 + the ee8b21a patch.
+sha256(tw_main.c) local = VM = a1ed3864c1c623814af5c9c8b905cf7c79769f5f55493a91e0b0fabea5520538
+sha256(tools/tw_fixture.c) local = VM = d6db62fb46bb16f5a8880a2a3942c23272a9ddf7277b279e7f6a38346e2ae7a9
+
+# Build
+cd ~/vestige-r3 && make -j4
+make -C tools -j4
+make test
+make check
+
+# Fixture: 32-byte LiME header, then a 4096-byte canary page in 16-byte writes
+CANARY=$(sudo dmesg | grep -o 'canary planted at [0-9a-f]*' | tail -1 | awk '{print $4}')
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1 deceive=0
+sudo insmod tools/tw_fixture.ko mode=0 ptr="0x$CANARY" len=4096 chunk=16 pad=0 \
+     lime_header=1 file=/tmp/r3-fixed-control.bin
+sudo rmmod tw_fixture
+echo 1 | sudo tee /sys/module/tripwire_lkm/parameters/deceive
+sudo insmod tools/tw_fixture.ko mode=0 ptr="0x$CANARY" len=4096 chunk=16 pad=0 \
+     lime_header=1 file=/tmp/r3-fixed-test.bin
+sudo rmmod tw_fixture
+
+# Payload chunks with no header
+sudo insmod tools/tw_fixture.ko mode=0 ptr="0x$CANARY" len=4096 chunk=16 pad=0 \
+     lime_header=0 file=/tmp/r3-fixed-nohdr.bin
+sudo rmmod tw_fixture
+
+# One 4 KiB payload write (normal tool)
+sudo insmod tools/tw_fixture.ko mode=0 ptr="0x$CANARY" len=4096 chunk=0 pad=0 \
+     lime_header=1 file=/tmp/r3-fixed-one.bin
+sudo rmmod tw_fixture
+
+# Regression
+sudo bash tests/host/run.sh
+./open_race_probe fixed 10000
+./uaf_probe 30
