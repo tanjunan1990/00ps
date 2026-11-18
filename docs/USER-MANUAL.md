@@ -66,17 +66,13 @@ against. It catches undefined symbols, type errors and API mismatches only.
 sudo insmod tripwire_lkm.ko
 ```
 
-For a test session where another module must load afterwards (the fixture, or
-LiME), pass `block_modules=0`:
+The default posture is poison-only, so the fixture and LiME can load after
+the sensor.
 
-```sh
-sudo insmod tripwire_lkm.ko block_modules=0
-```
-
-If you load with the default `block_modules=1`, **every later `insmod` fails
+If you explicitly load with `block_modules=1`, **every later `insmod` fails
 with `-EPERM`**, including legitimate ones, and the only way out is
-`sudo rmmod tripwire_lkm` or a reboot. This is deliberate — it is the LiME
-defence — but it is a sharp edge in a laboratory.
+`sudo rmmod tripwire_lkm` or a reboot. That overt refusal is kept for
+comparison; it is not the default.
 
 Check what armed:
 
@@ -112,7 +108,7 @@ Pass at load time: `sudo insmod tripwire_lkm.ko <param>=<value> ...`
 | `junk_random` | `1` | `1` = random bytes (default; zeros can be elided by a collector, collapsing the dump); `0` = zeros |
 | `deceive` | `1` | `1` = rewrite a confirmed export and the actor's later exports; `0` = detect only |
 | `loud` | `0` | test only: print every record without the printk rate limiter |
-| `block_modules` | `1` | `1` = reject every later module load with `-EPERM` |
+| `block_modules` | `0` | `1` = reject every later module load with `-EPERM` (overt; off by default) |
 | `block_traces` | `0` | `1` = deny `ptrace` and `process_vm_readv` outright. Breaks every debugger and profiler on the host; use it only in prevention mode |
 
 Notes:
@@ -248,19 +244,25 @@ operator-facing summary; where the two differ, the review has the detail.
   there is no fixed 64 KiB window: the leak is the pages before the first
   marker page.
 - The only export writes passed through after confirmation are a complete
-  **32-byte LiME range header** (`EMiL`, version 1) and LiME's ASCII-hex
-  **digest sidecar** (recognised by its digest suffix and hex content). Every
+  **32-byte LiME range header** (`EMiL`, version 1), LiME's ASCII-hex
+  **digest sidecar** (recognised by its digest suffix and hex content), and a
+  marked actor's **deflate framing** while the page-copy hook is armed. Every
   other write is rewritten, including 16-byte chunks; the canary is also
-  detected across chunks. A collector can forge either form; the durable fix
-  is the page-copy rewrite (R11).
+  detected across chunks.
 - `io_uring` can **open** a channel without the open hook. The read guard now
   also recognises learned channel inode identities, so a canonical channel
   opened and read through io_uring is refused. A process-memory inode first
   opened through io_uring, with no prior normal open, is still a residual.
-- With `digest=<alg>`, LiME hashes the buffer before `kernel_write`, so a
-  rewritten export disagrees with its sidecar. The digest is therefore a
-  tamper tell, not a self-consistent image; the report must not claim a
-  matching digest. Compressed output cannot be content-confirmed.
+- With `digest=<alg>`, LiME hashes the uncompressed page before
+  `kernel_write`. The page-copy rewrite happens before that hash, so the
+  sidecar covers the substituted page and matches the decompressed image
+  (verified on `7.0.0-1014-gcp`). If the copy hook cannot arm, the export
+  rewrite happens after the hash and the mismatch is a tamper tell; do not
+  claim a matching digest in that build.
+- `compress=1`: the canary is not searchable in deflate output, so
+  confirmation happens at the page copy, before deflate. Loaded after the
+  sensor, the zlib stream stays valid and the digest is self-consistent. A
+  dump that finished before the sensor loaded is not containable.
 - No eBPF, kdump/vmcore, swap, DMA or hypervisor coverage.
 - No concealment: `lsmod`, `/sys/module`, `dmesg` and the kprobe list all show
   it; the canary address is printed at load for the test fixture; and the
@@ -288,13 +290,13 @@ rebuilding.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `Unknown symbol ...` | a symbol the module links is not exported on this kernel | check the symbol audit; use a kernel in the named matrix |
-| `Operation not permitted` | Secure Boot, lockdown confidentiality, or `block_modules=1` still active | check `mokutil --sb-state`, `/sys/kernel/security/lockdown`, unload the module |
+| `Operation not permitted` | Secure Boot, lockdown confidentiality, or `block_modules=1` was explicitly set | check `mokutil --sb-state`, `/sys/kernel/security/lockdown`, unload the module |
 | `insmod`: `Invalid module format` | vermagic mismatch | rebuild on the target (`make`) |
 | No canary line in dmesg | the load failed earlier | read the full dmesg; `tail -1` hides the first error |
-| Fixture `insmod` returns `-EPERM` | sensor loaded with `block_modules=1` | reload with `block_modules=0` |
+| Fixture `insmod` returns `-EPERM` | sensor loaded with `block_modules=1` | reload without it (default is poisoning) |
 | No record for a case that should fire | printk rate limit | wait 6 seconds between cases, as `run.sh` does |
 | `content=unreadable` | the scan could not read the buffer | do not read it as "no canary"; it is a visibility gap |
-| `confirmed=0` on a real LiME dump | compressed LiME, or a route that is not covered | see the limitations |
+| `confirmed=0` on a real LiME dump | a route that is not covered, or the page-copy rewrite did not arm | see the limitations |
 
 ## 12. Safety and authorisation
 

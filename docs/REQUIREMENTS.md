@@ -542,15 +542,23 @@ Known gaps carried into the design:
     response entirely.
 11. Kernel-mode acquisition detection remains **unmet**. It is the substance of
     the design that follows.
-12. **The canary is blind to compressed LiME.** Added 2026-09-25, from source
-    verification (below). LiME's `compress=1` zlib-deflates each page before it
-    is written, so the bytes crossing the export boundary are compressed and a
-    scan for the plaintext marker finds nothing. Signal 1 therefore cannot fire
-    against a compressed LiME acquisition; only signal 2 (the export boundary)
-    fires, and P1 does not permit the boundary signal to confirm on its own.
-    Consequence: compressed LiME is recorded as an **attempt**, not a success.
-    This is a documented gap, not a covered case. It is stated here so it is
-    never implied otherwise.
+12. **The canary was blind to compressed LiME.** Added 2026-09-25, from source
+    verification (below): LiME's `compress=1` zlib-deflates each page before it
+    is written, so the bytes crossing the export boundary were compressed and a
+    scan for the plaintext marker found nothing. **Addressed 2026-11-18** by
+    rewriting earlier: a kretprobe on `copy_mc_to_kernel()` replaces LiME's
+    one-page bounce buffer after the copy and before `write_vaddr()` hashes and
+    deflates it. The canary is visible there; the zlib stream and the LiME
+    `digest=` sidecar are then produced from the substituted page and stay
+    self-consistent. Verified end to end on `7.0.0-1014-gcp` with LiME
+    `compress=1 digest=sha256`: the compressed image decompressed cleanly, its
+    decompressed SHA-256 matched the sidecar, and the export hook recorded zero
+    rewrites of compressed bytes. Evidence:
+    `results/2026-11-18-lime-compress/result.md`.
+    Scope that remains: this build hooks `copy_mc_to_kernel()` (LiME 5.8+);
+    `copy_page()` on older kernels is not hooked, a compressed collector that
+    reaches memory some other way still cannot be content-confirmed, and a
+    LiME dump that finished before the sensor loaded is not containable.
 
 ### Acquisition tool internals, verified from source
 
@@ -604,7 +612,7 @@ rather than in a design section.
 - **LiME's `format` parameter does not change the write path.** `raw`, `lime`,
   and `padded` differ only in the bytes emitted around each range, so one
   boundary hook covers all three. `digest=<alg>` writes a second sidecar
-  through the same function; `compress=1` is the exception described in gap 12.
+  through the same function; `compress=1` is handled at the page copy described in gap 12.
 - **LiME makes no attempt to detect or defeat kernel hooks** — no kprobe
   awareness, no integrity self-check, no CR0/WP manipulation. It does not need
   to: it evades read-side hooks by never calling hooked read paths. Its own

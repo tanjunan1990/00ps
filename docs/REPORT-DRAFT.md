@@ -95,12 +95,13 @@ The contributions are:
    planted content present. Reports of security tools rarely include the run
    that would falsify them; we make it a required case.
 
-> **Claim check (2026-11-18).** Contribution 3 is the design target, not the
-> current build. The code rewrites at `kernel_write`, after LiME has hashed the
-> buffer, so the sidecar disagrees with the file; the build does not produce a
-> matching digest. See
-> [GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md) R11. Do not submit this
-> claim until the page-copy rewrite is implemented and tested.
+> **Claim check (2026-11-18, updated).** Contribution 3 is now implemented for
+> LiME's page-copy primitive (`copy_mc_to_kernel()`) and measured: the
+> compressed image decompressed cleanly and the decompressed SHA-256 matched
+> the sidecar. See
+> [results/2026-11-18-lime-compress/result.md](../results/2026-11-18-lime-compress/result.md).
+> It does not cover a collector that never exposes a page-copy primitive, or a
+> dump completed before the sensor loaded.
 
 We also state what the tool does not do. A validation-aware examiner who plants
 a known string and searches the image will find it absent, and will know the
@@ -287,16 +288,15 @@ must have the requested size, a valid header and format, a digest that matches
 its contents, plausible structure, variation between acquisitions, and no host
 secret. The digest constraint determines where the rewrite happens.
 
-LiME computes its `digest=` sidecar over the data it is about to write
-(**verify** this ordering in `src/disk.c` before submission; the argument
-depends on it). Rewriting the buffer at the export wrapper, `kernel_write()`,
-therefore produces a
-file whose
-sidecar disagrees with its contents: the examiner sees proof of tampering
-before they see the image. Rewriting one layer earlier, at the page-copy
-primitive that fills the collector's bounce buffer, makes the collector hash
-the substituted bytes and emit a self-consistent image. The same reasoning
-applies to any collector that validates its own output.
+LiME computes its `digest=` sidecar over the uncompressed page before it
+deflates and writes it (`write_vaddr()` calls `ldigest_update()` before
+`try_write()`; verified in `src/main.c`). Rewriting the buffer at the export
+wrapper, `kernel_write()`, would make the sidecar disagree with the contents:
+the examiner would see proof of tampering before they see the image. The build
+therefore rewrites one layer earlier, at the page-copy primitive that fills the
+collector's bounce buffer, so the collector hashes the substituted bytes and
+emits a self-consistent image. The same reasoning applies to any collector that
+validates its own output.
 
 > **Status (2026-11-18).** This paragraph describes where the rewrite should
 > happen, not where it does. The build rewrites at the `kernel_write` wrapper,

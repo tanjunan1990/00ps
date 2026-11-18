@@ -10,7 +10,7 @@ to deception routes; for detect-only routes it is `—`.
 |---|---|---|---|---|---|---|---|
 | P-LIME-DISK | LiME (disk, `format=lime`) | module → `kernel_write` | 3 | 3 | 3 | — | 3/3 contained after the pre-arm; controls 3-5 copies; see `2026-11-16-prearm/` |
 | P-LIME-TCP | LiME (network, `format=tcp`) | module → `kernel_sendmsg` | 1 | 1 | 1 | — | control 5 secret matches, entropy 1.90; deployed 0, entropy 8.00, identical size, `EMiL` header intact; see `2026-11-17-lime-tcp/` |
-| P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | | | | | canary cannot confirm |
+| P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | 1 | 1 | 1 | — | copy-time rewrite; 8.59 GB decompressed cleanly, SHA-256 matches sidecar, 0 export rewrites; see `2026-11-18-lime-compress/` |
 | P-AVML | AVML | `/proc/kcore` | 1 | open record | 1 | — | pass-through control found 5 copies; see `2026-11-15-avml/` |
 | P-ROW1 | AVML, `dd`, `gcore` | `/proc/kcore`, `/dev/mem`, `/proc/<pid>/mem` | 1 | 1 | 1 | — | control: AVML 13 secret copies, gcore 1; deployed: 0 in both, headers intact (`EMiL`, ELF); see `2026-11-17-row1-validation/` |
 | P-BIND | `bypass_probe` (fork case) | inherited fd → `read`/`mmap` | 1 | 1 | 1 | — | child reads junk, child `mmap` refused; pass-through control flips the two read checks; see `2026-11-17-file-binding/` |

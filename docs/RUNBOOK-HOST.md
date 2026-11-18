@@ -98,7 +98,7 @@ cd <repo>
 make clean
 make            # the sensor
 make -C tools   # the fixture
-make test       # 39 policy tests, no kernel needed
+make test       # 51 policy tests, no kernel needed
 ```
 
 Both `.ko` files must be present and `modinfo` must show the running vermagic.
@@ -109,13 +109,14 @@ Both `.ko` files must be present and `modinfo` must show the running vermagic.
 
 ```sh
 sudo dmesg -C
-sudo insmod tripwire_lkm.ko block_modules=0
+sudo insmod tripwire_lkm.ko
 sudo dmesg | tail -20
 ```
 
-`block_modules=0` is **not optional** in a session: the parameter defaults to
-`1`, which rejects every later `insmod`, including the fixture and LiME. Loading
-it at the default locks the session out until reboot.
+`block_modules` defaults to `0`: the sensor poisons rather than blocking, so
+the fixture and LiME can load. Passing `block_modules=1` restores the overt
+posture that rejects every later `insmod` (including the fixture) and locks the
+session out until `rmmod` or reboot; it is not needed for the normal session.
 
 Expected in dmesg:
 
@@ -180,7 +181,7 @@ echo "$SECRET" > ~/tw-session/$(date +%F)/secret.txt
 ### 5b. Test: sensor loaded
 
 ```sh
-sudo insmod tripwire_lkm.ko block_modules=0
+sudo insmod tripwire_lkm.ko
 sudo dmesg | grep 'canary planted'
 
 cd ~/LiME/src && sudo insmod lime.ko path=/tmp/poisoned.lime format=lime
@@ -205,9 +206,12 @@ the secret is absent.
 | poisoned is truncated or malformed | deception failed; size/format is the tell |
 
 Also run LiME with `format=lime` and `format=raw`; `format` does not change the
-write path, so the result should not depend on it. Run `compress=1` once and
-record it as a known gap: the canary and the secret are compressed, so absence
-of the secret proves nothing there.
+write path; the page-copy rewrite now covers `compress=1` before deflate. The
+current run and its evidence are in `results/2026-11-18-lime-compress/`. Earlier
+notes described `compress=1` as a known gap because the canary and the secret
+are compressed, so a content scan at the export boundary found nothing. The
+copy-time rewrite replaces the page before deflate, where the canary is still
+visible, and leaves the zlib stream and the digest consistent.
 
 ---
 
@@ -263,6 +267,6 @@ still loaded with `block_modules=1` — remove it, or reboot.
 | `Operation not permitted` | lockdown or Secure Boot | `/sys/kernel/security/lockdown`, `mokutil` |
 | probe never fires | kprobes disabled or symbol inlined | `/sys/kernel/debug/kprobes/list`, symbol audit |
 | no canary line | load failed before `tw_canary_init()` | full dmesg, not `tail -1` |
-| fixture insmod returns `-EPERM` | sensor loaded with `block_modules=1` | reload with `block_modules=0` |
+| fixture insmod returns `-EPERM` | sensor loaded with `block_modules=1` | reload without it (default is poisoning) |
 | records missing in one case only | rate limit | the six-second wait in `run.sh` |
 | `copy_from_kernel_nofault` unreadable | buffer not a kernel address | fixture `ptr=` parsing |

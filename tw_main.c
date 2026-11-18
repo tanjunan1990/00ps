@@ -42,9 +42,11 @@
  *
  *   LOG     - every kernel module load is logged by name.
  *
- *   BLOCK   - all FURTHER module loads are rejected with -EPERM, so
- *             LiME-class acquisition (which enters as a module) can never
- *             start.  Toggle: insmod tripwire_lkm.ko block_modules=0
+ *   BLOCK   - OPTIONAL and OFF by default.  The shipped posture is
+ *             poison-only: LiME is allowed to load, and its output is
+ *             poisoned.  block_modules=1 restores the overt refusal of
+ *             every later module load (loud, and it stops the lab fixture
+ *             too); it is kept for comparison, not for the default.
  *
  * It deliberately does NOT hide itself: it appears in lsmod like any other
  * module.  Concealment is a separate design decision, not done here.
@@ -1377,6 +1379,10 @@ static DEFINE_PER_CPU(struct tw_canary_state, tw_canary_st);
 static DEFINE_PER_CPU(int, tw_in_export_hook);
 
 static bool tw_kwrite_armed;
+/* Set when the page-copy primitive is probed.  A marked actor's compressed
+ * stream may be passed through only while this is true: the containment then
+ * happens at the copy, not at the now-valid zlib framing. */
+static bool tw_copy_armed;
 /* Which symbol the export boundary actually armed on (see tw_arm_export_hook).
  * Used as the record label and in the capability manifest, so both report the
  * mechanism that is really in place rather than a hard-coded guess. */
@@ -1415,6 +1421,8 @@ MODULE_PARM_DESC(deceive,
 struct tw_deceive {
 	pid_t         tgid;
 	unsigned long until;
+	bool          source;    /* rewritten at the page-copy primitive      */
+	bool          copy_hit;  /* canary matched at the page-copy primitive */
 };
 
 static struct tw_deceive deceives[TW_DECEIVE_SLOTS];
@@ -1426,7 +1434,45 @@ static void tw_mark_deceptive(pid_t tgid)
 	unsigned long flags;
 
 	spin_lock_irqsave(&deceive_lock, flags);
-	e->tgid = tgid;
+	if (e->tgid != tgid) {
+		e->tgid = tgid;
+		e->source = false;
+		e->copy_hit = false;
+	}
+	e->until = jiffies + TW_DECEIVE_WINDOW;
+	spin_unlock_irqrestore(&deceive_lock, flags);
+}
+
+/* The copy hook has replaced this actor's page before it was hashed or
+ * compressed.  The export hook must not rewrite the resulting stream again:
+ * for a compressed collector that would break the zlib framing, and for an
+ * uncompressed one it is redundant work. */
+static void tw_mark_source_sanitized(pid_t tgid)
+{
+	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
+	unsigned long flags;
+
+	spin_lock_irqsave(&deceive_lock, flags);
+	if (e->tgid != tgid) {
+		e->tgid = tgid;
+		e->copy_hit = false;
+	}
+	e->source = true;
+	e->until = jiffies + TW_DECEIVE_WINDOW;
+	spin_unlock_irqrestore(&deceive_lock, flags);
+}
+
+static void tw_mark_copy_hit(pid_t tgid)
+{
+	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
+	unsigned long flags;
+
+	spin_lock_irqsave(&deceive_lock, flags);
+	if (e->tgid != tgid) {
+		e->tgid = tgid;
+		e->source = false;
+	}
+	e->copy_hit = true;
 	e->until = jiffies + TW_DECEIVE_WINDOW;
 	spin_unlock_irqrestore(&deceive_lock, flags);
 }
@@ -1439,6 +1485,30 @@ static bool tw_is_deceptive(pid_t tgid)
 
 	spin_lock_irqsave(&deceive_lock, flags);
 	hit = (e->tgid == tgid) && time_before(jiffies, e->until);
+	spin_unlock_irqrestore(&deceive_lock, flags);
+	return hit;
+}
+
+static bool tw_is_source_sanitized(pid_t tgid)
+{
+	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
+	unsigned long flags;
+	bool hit;
+
+	spin_lock_irqsave(&deceive_lock, flags);
+	hit = (e->tgid == tgid) && time_before(jiffies, e->until) && e->source;
+	spin_unlock_irqrestore(&deceive_lock, flags);
+	return hit;
+}
+
+static bool tw_is_copy_hit(pid_t tgid)
+{
+	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
+	unsigned long flags;
+	bool hit;
+
+	spin_lock_irqsave(&deceive_lock, flags);
+	hit = (e->tgid == tgid) && time_before(jiffies, e->until) && e->copy_hit;
 	spin_unlock_irqrestore(&deceive_lock, flags);
 	return hit;
 }
@@ -1520,6 +1590,26 @@ static bool tw_is_lime_digest_sidecar(const struct file *file,
 	return tw_is_hex(tmp, count);
 }
 
+/* Is this the start of a zlib stream?  LiME's compress=1 writes one deflate
+ * stream, so the first bytes are the zlib header: CM = 8 (deflate) and the
+ * two-byte header is a multiple of 31.  We do not decompress anything; the
+ * point is only to recognise "this is a compressed export, do not overwrite
+ * its framing".  Containment has already happened at the page copy. */
+static bool tw_is_zlib_stream(const void *buf, size_t count)
+{
+	u8 h[2];
+
+	if (count < sizeof(h))
+		return false;
+	if (copy_from_kernel_nofault(h, buf, sizeof(h)))
+		return false;
+	if ((h[0] & 0x0f) != 8)          /* CM: 8 = deflate */
+		return false;
+	if (h[1] & 0x20)                 /* FDICT: LiME does not preset one */
+		return false;
+	return ((((u16)h[0] << 8) | h[1]) % 31) == 0;
+}
+
 /* Replace n bytes of the caller's buffer with random bytes.  memcpy rather than
  * copy_to_kernel_nofault: the latter is not exported on 7.0, so linking it
  * would make the module refuse to load.  The destination is a collector's own
@@ -1555,6 +1645,7 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	u8 stack[TW_SCAN_CHUNK];
 	size_t off = 0;
 	size_t poisoned = 0;
+	bool marked, source_done, zpass;
 
 	/* Step 1, recursion guard (§7). */
 	if (this_cpu_read(tw_in_export_hook))
@@ -1576,20 +1667,31 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	s.buffer_is_memory = false; /* P2's region test fills this */
 	st = this_cpu_ptr(&tw_canary_st);
 
+	marked = deceive && tw_is_deceptive(a.tgid);
+	source_done = deceive && tw_is_source_sanitized(a.tgid);
+	/* A marked actor's deflate framing must not be overwritten.  The page
+	 * copy has already replaced the pages, so the stream is valid and its
+	 * contents are fake; rewriting its header would only corrupt it.  This
+	 * pass-through is allowed only while the copy hook is armed. */
+	zpass = marked && tw_copy_armed && tw_is_zlib_stream(buf, count);
+
 	/* Read the caller's buffer in stack-sized pieces.  A piece that cannot
 	 * be read is UNREADABLE, which is recorded as itself and never folded
 	 * into "no canary" (§13).  The scan state streams across pieces *and*
 	 * across calls, so a collector that writes in pieces smaller than the
-	 * marker is still caught. */
-	while (off < count) {
-		size_t c = min((size_t)TW_SCAN_CHUNK, count - off);
-		bool ok = !copy_from_kernel_nofault(stack,
-						    (const u8 *)buf + off, c);
+	 * marker is still caught.  There is nothing to find once the copy hook
+	 * has already replaced the page, or in deflate framing. */
+	if (!source_done && !zpass) {
+		while (off < count) {
+			size_t c = min((size_t)TW_SCAN_CHUNK, count - off);
+			bool ok = !copy_from_kernel_nofault(stack,
+							    (const u8 *)buf + off, c);
 
-		s.content = tw_canary_match(&tw_can, st, stack, c, ok);
-		if (s.content != TW_CONTENT_ABSENT)
-			break;
-		off += c;
+			s.content = tw_canary_match(&tw_can, st, stack, c, ok);
+			if (s.content != TW_CONTENT_ABSENT)
+				break;
+			off += c;
+		}
 	}
 
 	d = tw_policy_decide(&a, &s);               /* step 4, §6 */
@@ -1601,9 +1703,10 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	if (deceive && a.task_kind == TW_TASK_USER && a.tgid_known) {
 		if (d.confirmed)
 			tw_mark_deceptive(a.tgid);
-		if ((d.confirmed || tw_is_deceptive(a.tgid)) &&
+		if (!source_done && !zpass &&
 		    !tw_is_lime_range_header(buf, count) &&
-		    !tw_is_lime_digest_sidecar(file, buf, count))
+		    !tw_is_lime_digest_sidecar(file, buf, count) &&
+		    (d.confirmed || marked))
 			poisoned = tw_rewrite((void *)buf, count);
 	}
 
@@ -1648,6 +1751,119 @@ static int tw_arm_export_hook(void)
 	}
 	return ret;
 }
+
+/* ------------------------------------------------------------------ */
+/* §7 source-side response: rewrite the page, not the encoded stream   */
+/*                                                                     */
+/* LiME copies each physical page into a one-page bounce buffer with   */
+/* copy_mc_to_kernel() BEFORE it hashes, compresses or writes it.      */
+/* Rewriting the export buffer is therefore too late for compress=1:  */
+/* the bytes are deflate output, the canary is not searchable, and a   */
+/* rewrite corrupts the zlib framing.  Rewriting the bounce buffer     */
+/* here means LiME itself hashes and compresses the fake page, so the  */
+/* stream stays valid, the digest stays self-consistent, and the       */
+/* canary is gone from the decompressed image.                         */
+/*                                                                     */
+/* The gate is deliberately narrow: page-sized copy, user task, either */
+/* the actor is already marked (the module-load pre-arm) or the copied */
+/* page carries the canary.  Every other caller is left untouched.     */
+/* ------------------------------------------------------------------ */
+
+struct tw_copy_args {
+	void  *dst;
+	size_t size;
+};
+
+static int tw_copy_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct tw_copy_args *args = (struct tw_copy_args *)ri->data;
+	unsigned long size = (unsigned long)regs->dx;
+
+	/* LiME copies exactly one page.  Anything else is not its bounce
+	 * buffer and is not ours to touch. */
+	if (size != PAGE_SIZE)
+		return 1;
+
+	args->dst = (void *)regs->di;
+	args->size = PAGE_SIZE;
+	return 0;
+}
+
+static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct tw_copy_args *args = (struct tw_copy_args *)ri->data;
+	struct tw_canary_state st;
+	struct tw_signals s;
+	struct tw_attrib a;
+	struct tw_decision d;
+	u8 stack[TW_SCAN_CHUNK];
+	size_t good, off, poisoned = 0;
+	unsigned long left;
+	bool marked, already;
+
+	if (!deceive || !args->dst)
+		return 0;
+
+	/* copy_mc_to_kernel() returns the number of bytes it could not copy. */
+	left = (unsigned long)regs->ax;
+	if (left >= args->size)
+		return 0;
+	good = args->size - left;
+
+	tw_attrib_fill(&a, regs->ip);
+	if (a.task_kind != TW_TASK_USER || !a.tgid_known)
+		return 0;
+
+	marked = tw_is_deceptive(a.tgid);
+	already = tw_is_source_sanitized(a.tgid);
+
+	memset(&s, 0, sizeof(s));
+
+	/* Scan the copied page until this actor's canary has been seen once.
+	 * After that the actor is marked and every later page is rewritten
+	 * without a scan. */
+	if (!marked || !tw_is_copy_hit(a.tgid)) {
+		tw_canary_state_init(&st);
+		for (off = 0; off < good; off += TW_SCAN_CHUNK) {
+			size_t c = min_t(size_t, TW_SCAN_CHUNK, good - off);
+			bool ok = !copy_from_kernel_nofault(stack,
+					(const u8 *)args->dst + off, c);
+
+			s.content = tw_canary_match(&tw_can, &st, stack, c, ok);
+			if (s.content != TW_CONTENT_ABSENT)
+				break;
+		}
+	}
+
+	d = tw_policy_decide(&a, &s);
+
+	if (!tw_policy_sanitize_copy(marked, s.content))
+		return 0;
+
+	if (d.confirmed) {
+		tw_mark_deceptive(a.tgid);
+		tw_mark_copy_hit(a.tgid);
+	}
+	poisoned = tw_rewrite(args->dst, good);
+	tw_mark_source_sanitized(a.tgid);
+
+	/* One record when the actor starts being rewritten at the source, and
+	 * one unratelimited record if the canary is later found in a page.
+	 * The per-page repeats are the same event and are not forced. */
+	if (!already || d.confirmed)
+		tw_record("copy_mc_to_kernel", &a, &s, &d, poisoned,
+			  d.confirmed);
+
+	return 0;
+}
+
+static struct kretprobe tw_krp_copy = {
+	.kp.symbol_name = "copy_mc_to_kernel",
+	.entry_handler = tw_copy_entry,
+	.handler = tw_copy_return,
+	.data_size = sizeof(struct tw_copy_args),
+	.maxactive = 64,
+};
 
 /* ------------------------------------------------------------------ */
 /* §7 export boundary, network half -- kernel_sendmsg                  */
@@ -1714,7 +1930,7 @@ static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
 	struct tw_attrib a;
 	struct tw_decision d;
 	size_t i, off, poisoned = 0;
-	bool marked, rewrote = false;
+	bool marked, source_done, rewrote = false;
 
 	if (this_cpu_read(tw_in_send_hook) || !vec || !num)
 		return 0;
@@ -1727,11 +1943,12 @@ static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
 
 	this_cpu_write(tw_in_send_hook, 1);
 	marked = deceive && tw_is_deceptive(a.tgid);
+	source_done = deceive && tw_is_source_sanitized(a.tgid);
 	memset(&s, 0, sizeof(s));
 	s.boundary = true;
 	st = this_cpu_ptr(&tw_send_state);
 
-	if (!marked) {
+	if (!marked && !source_done) {
 		for (i = 0; i < num && s.content == TW_CONTENT_ABSENT; i++) {
 			const u8 *base = (const u8 *)vec[i].iov_base;
 			size_t len = vec[i].iov_len;
@@ -1749,7 +1966,7 @@ static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
 
 	d = tw_policy_decide(&a, &s);
 
-	if (deceive) {
+	if (deceive && !source_done) {
 		if (d.confirmed)
 			tw_mark_deceptive(a.tgid);
 		if (d.confirmed || marked) {
@@ -1848,10 +2065,13 @@ module_param(block_traces, bool, 0644);
 MODULE_PARM_DESC(block_traces,
 		 "1 = deny ptrace and process_vm_readv (breaks all debuggers)");
 
-static bool block_modules = true;
+/* Overt prevention, kept behind an explicit opt-in.  The default posture is
+ * poison-only: refusing the load is loud, and it also refuses the lab
+ * fixture, so it is not the shipped behaviour. */
+static bool block_modules;
 module_param(block_modules, bool, 0644);
 MODULE_PARM_DESC(block_modules,
-		 "Reject all further kernel module loads (LiME defence)");
+		 "1 = reject all further module loads (overt; off by default)");
 
 static bool tw_loadblock_armed;
 
@@ -2013,6 +2233,20 @@ static int __init tw_init(void)
 				"export-boundary detection DISABLED\n", ret);
 	}
 
+	/* Source-side rewrite.  This is what keeps a compressed collector's
+	 * stream valid: the page is replaced before LiME hashes and deflates
+	 * it.  If it cannot be armed, say so -- the export hook will still
+	 * refuse the compressed stream, but by corrupting its framing. */
+	if (!register_kretprobe(&tw_krp_copy)) {
+		tw_copy_armed = true;
+		pr_info("tripwire: page-copy rewrite armed on copy_mc_to_kernel "
+			"(compress=1 contained before deflate)\n");
+	} else {
+		pr_warn("tripwire: copy_mc_to_kernel unprobeable -- compressed "
+			"exports are refused at the boundary (stream will be "
+			"invalid), NOT rewritten at the source\n");
+	}
+
 	/* Network export: LiME's tcp format and any module that streams a
 	 * dump. Optional and reported, like the file boundary. */
 	if (!register_kprobe(&tw_kp_kernel_sendmsg))
@@ -2030,17 +2264,18 @@ static int __init tw_init(void)
 		tw_modprobe_armed = true;
 	}
 
-	/* Arm the LiME defence LAST: once this is on, no new module (good
-	 * or bad) can load until we are removed. */
+	/* Overt prevention is opt-in and armed last, so a default load never
+	 * refuses the fixture or a later lab module.  The poison path above is
+	 * the shipped response. */
 	ret = register_kprobe(&tw_kp_load_module);
 	if (ret) {
 		pr_warn("tripwire: load_module unprobeable (%d) -- "
-			"module-load BLOCKING disabled\n", ret);
+			"module-load blocking unavailable\n", ret);
 	} else {
 		tw_loadblock_armed = true;
 		pr_info("tripwire: module-load blocking %s\n",
 			block_modules ? "ON (all further insmod will fail)"
-				      : "available but OFF (block_modules=0)");
+				      : "available but OFF (default)");
 	}
 
 	/* Trace-based routes: detect only, optional, each reported. */
@@ -2065,6 +2300,9 @@ static int __init tw_init(void)
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
+	pr_info("tripwire: page-copy rewrite (compress=1): %s\n",
+		tw_copy_armed ? "ARMED (copy_mc_to_kernel, before deflate)"
+			      : "NOT ARMED (compressed stream refused, not valid)");
 	pr_info("tripwire: network export: kernel_sendmsg %s\n",
 		tw_ksend_armed ? "ARMED" : "NOT ARMED");
 	pr_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (%s)\n",
@@ -2099,6 +2337,8 @@ static void __exit tw_exit(void)
 		unregister_kprobe(&tw_kp_module);
 	if (tw_ksend_armed)
 		unregister_kprobe(&tw_kp_kernel_sendmsg);
+	if (tw_copy_armed)
+		unregister_kretprobe(&tw_krp_copy);
 	if (tw_kwrite_armed)
 		unregister_kprobe(&tw_kp_kernel_write);
 	if (tw_pvm_armed)

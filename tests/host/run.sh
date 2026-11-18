@@ -13,10 +13,10 @@
 # plan could not have run correctly with. They are recorded here because this
 # file is the artifact a reader will actually run:
 #
-#   1. block_modules=0 on every sensor load.  The module parameter defaults to
-#      true, so the sensor rejects every later insmod -- including this file's
-#      own fixture.  The plan loaded the sensor plain and then loaded the
-#      fixture, which cannot work.
+#   1. block_modules=0 on every sensor load.  The parameter now defaults to 0
+#      (poison-only), so a plain load would work; the explicit 0 keeps the
+#      harness independent of the default.  Loads with block_modules=1 still
+#      reject every later insmod, including this file's own fixture.
 #
 #   2. The canary address is read BEFORE the dmesg clear, once, at load.  The
 #      plan cleared dmesg a second time and then read the address, so CANARY

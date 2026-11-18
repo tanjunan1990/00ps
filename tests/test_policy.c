@@ -326,6 +326,30 @@ static void test_canary_split_at_a_non_boundary_alignment(void)
 		 "a marker starting part-way into a chunk is still found");
 }
 
+/*
+ * The copy-time response (LiME compress=1 fix).
+ *
+ * The rewrite has to happen before the collector's own digest and deflate,
+ * so the decision is made from the copied page, not from the export buffer.
+ * A marked actor is rewritten whether or not the marker is in this page; an
+ * unmarked actor is rewritten only on a content match.  An unreadable page is
+ * never a match (design §13: unreadable is not absent, and neither is a
+ * licence to rewrite).
+ */
+static void test_sanitize_copy(void)
+{
+	TW_CHECK(tw_policy_sanitize_copy(true, TW_CONTENT_ABSENT),
+		 "a pre-marked actor's page is rewritten without a match");
+	TW_CHECK(tw_policy_sanitize_copy(true, TW_CONTENT_UNREADABLE),
+		 "a pre-marked actor's unreadable page is still rewritten");
+	TW_CHECK(tw_policy_sanitize_copy(false, TW_CONTENT_PRESENT),
+		 "a canary hit rewrites an unmarked actor's page");
+	TW_CHECK(!tw_policy_sanitize_copy(false, TW_CONTENT_ABSENT),
+		 "no mark and no match leaves the page alone");
+	TW_CHECK(!tw_policy_sanitize_copy(false, TW_CONTENT_UNREADABLE),
+		 "an unreadable page is not rewritten on its own");
+}
+
 int main(void)
 {
 	/* No hand-maintained test count: TW_DONE() prints the plan line from
@@ -347,6 +371,7 @@ int main(void)
 	test_content_unreadable_is_not_absent();
 	test_short_write_must_still_be_scanned();
 	test_canary_split_at_a_non_boundary_alignment();
+	test_sanitize_copy();
 
 	TW_DONE();
 }

@@ -38,14 +38,15 @@ build it. On the target host:
 
 ```sh
 make && make -C tools -j4 && make test   # unit tests need no root
-sudo insmod tripwire_lkm.ko block_modules=0
+sudo insmod tripwire_lkm.ko
 sudo dmesg | tail -20                    # capability manifest
 sudo bash tests/host/run.sh
 sudo rmmod tripwire_lkm
 ```
 
-`block_modules=1` (the default) rejects every later module load, including the
-test fixture — pass `0` in a lab. See `docs/RUNBOOK-HOST.md` for the full
+`block_modules=0` is the default: the module poisons, it does not block. Pass
+`block_modules=1` only when you want the overt "reject every later module load"
+posture; it also rejects the test fixture. See `docs/RUNBOOK-HOST.md` for the full
 session procedure and `docs/USER-MANUAL.md` for parameters and record fields.
 
 ## Evidence rules

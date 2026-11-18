@@ -50,19 +50,19 @@ means the problem is real but the stated mechanism is not.
 | R8 | Export from a worker; LiME before sensor; first 64 KiB are leaks | **Confirmed — documented** | Yes: report §7; `2026-11-15-lime`; `2026-11-17-lime-tcp`; `2026-11-17-fmem` | State the prefix/window; optional output mark |
 | R9 | The fake dump is statistically obvious | **Confirmed — measured** | Yes: `2026-11-18-row1-repeats`; matrix R-DEC-5/10 | Decoy corpus, or keep the stated limitation |
 | R10 | Root can disable it; canary address is printed | **Confirmed — documented** | Yes: matrix R-PER-1, R-STL-3 | Cheap hardening, or label |
-| R11 | LiME `digest=` sidecar proves tampering | **Confirmed — critical claim conflict** | Matrix R-DEC-4 says NOT TESTED; manual says mismatch; **report claims match** | Fix the claim or implement page-copy rewrite; run `digest=` |
+| R11 | LiME `digest=` sidecar proves tampering | **Fixed — page-copy rewrite** | Yes: `2026-11-18-lime-compress` (8.59 GB decompressed, SHA-256 matches sidecar) | Residual: only collectors using `copy_mc_to_kernel()`; preloaded LiME |
 | R12 | +9.5% open overhead; rate limiter drops records | **Confirmed — measured** | Yes: `2026-11-16-overhead`; matrix R-NF-1 | Move attribution after classification; ring buffer later |
 
 Count: eleven rows identify a real gap as described; R1 is accurate in
-substance but wrong about the mechanism. The five fix-now containment/safety
-rows (R1–R5) now have fixes and independent verification, with residuals stated
-in their sections. R11 remains a claim-integrity problem; R6–R10 and R12 are
-already recorded or are deliberate scope boundaries.
+substance but wrong about the mechanism. The six fix-now containment/safety
+rows (R1–R5 and R11) now have fixes and independent verification, with residuals
+stated in their sections. R6–R10 and R12 are already recorded or are deliberate
+scope boundaries.
 
 On the original "When" column: R1–R5 were fix-now; all are now implemented and
-verified. R11 is still fix-now, before the report is submitted, because it
-changes what the report may claim; R10 is cheap hardening; R12 is later; R6–R9
-are label/limitation work. R9 is a "decide" row: either build the decoy corpus
+verified. R11 is now implemented and measured as well; the report must cite the
+new `digest=` run instead of the old "matching digest" claim. R10 is cheap
+hardening; R12 is later; R6–R9 are label/limitation work. R9 is a "decide" row: either build the decoy corpus
 or keep the stated limitation — do not claim indistinguishability in the
 meantime.
 
@@ -205,9 +205,9 @@ the size stayed 4128. A no-header 16-byte payload and a single 4 KiB write were
 also contained. Host matrix 33/33; R1/R2 regressions pass.
 
 A follow-up (`d9d3a1c`) preserves LiME's ASCII-hex digest sidecar as well; the
-sidecar is valid 64-byte hex again, while the image/sidecar mismatch remains
-R11. Residual: forged header or forged digest metadata is still a content/name
-exception; the page-copy rewrite (R11) is the durable fix. See
+sidecar is valid 64-byte hex again. Residual: forged header or forged digest
+metadata is still a content/name exception; the page-copy rewrite (R11) now
+provides the durable fix for collectors that use the copy primitive. See
 [`../results/2026-11-18-r3-small-writes/result.md`](../results/2026-11-18-r3-small-writes/result.md).
 
 ## R4 — io_uring open: only reads of already-bound files are refused
@@ -453,6 +453,13 @@ problem, not only a coverage gap. Two honest options:
    rewritten export is tamper-evident. Still run `digest=sha256` and record the
    mismatch, so the limitation is measured rather than inferred.
 
+**Update 2026-11-18.** Option 1 is implemented and measured. The compressed
+image decompressed cleanly to 8,586,055,872 bytes; the SHA-256 of the
+decompressed bytes (`709532d4…c9c1ec6`) matched the sidecar exactly; the export
+hook rewrote zero compressed bytes. See
+`results/2026-11-18-lime-compress/result.md`. The report should cite that run,
+not the earlier "matching digest" claim, which was false for the old build.
+
 Until one is done, remove "matching digest" and "the collector's own hash
 covers the substituted bytes" from the report. The adjacent `compress=1` case
 is already project "Known gap 12" in `REQUIREMENTS.md`: compressed output cannot
@@ -525,9 +532,9 @@ record, per design rule 6. Add a negative test: an out-of-tree module writing a
   the residual is a first io_uring open of another process's mem.
 - R5: reopen/alias identity. Covered for canonical channels by the R4 identity
   table; the residual is a first process-memory alias open.
-- R11: the report's digest claim contradicts both the implementation and the
-  design's "planned P3" status. The matrix's NOT TESTED row is honest; the
-  report draft is not.
+- R11: the report's old digest claim contradicted the implementation. The
+  page-copy rewrite is now implemented and measured; the report must cite
+  `results/2026-11-18-lime-compress/`, not the old matching claim.
 - Adjacent, not in the review: `tw_rewrite()` `memcpy`s into a caller buffer
   that may be read-only; the pre-arm can turn a legitimate out-of-tree module's
   rodata export into a kernel fault.
@@ -564,11 +571,12 @@ record, per design rule 6. Add a negative test: an out-of-tree module writing a
   status of record. This review flags the drift rather than rewriting the
   governing requirements document.
 - `REPORT-DRAFT.md` contribution 3 / §4.4 is the R11 conflict above;
-  claim-check notes were added in place on 2026-11-18. Do not submit that claim
-  as written.
-- "Known gap 12" in `REQUIREMENTS.md` is **compressed LiME**, not row 12 of
-  this review (operations). Use `R1`–`R12` when referring to this document to
-  avoid the collision.
+  claim-check notes were added in place on 2026-11-18. The old "matching digest"
+  sentence is still wrong for the old build; cite the new run instead.
+- "Known gap 12" in `REQUIREMENTS.md` was **compressed LiME**, not row 12 of
+  this review (operations). It is now addressed by the copy-time rewrite in
+  `results/2026-11-18-lime-compress/`. Use `R1`–`R12` when referring to this
+  document to avoid the collision.
 
 ## Limits of this review
 

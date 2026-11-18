@@ -104,15 +104,16 @@ make test       # policy unit tests; no kernel required
 ## Run
 
 ```sh
-sudo insmod tripwire_lkm.ko block_modules=0   # 0 so the fixture can load after
+sudo insmod tripwire_lkm.ko                   # poison-only; modules are not blocked
 sudo dmesg | tail -20                         # capability manifest
 sudo bash tests/host/run.sh                   # the case matrix
 sudo rmmod tripwire_lkm
 ```
 
 Parameters and record fields are documented in the
-[user manual](docs/USER-MANUAL.md). **The default `block_modules=1` rejects
-every later module load**, including the test fixture — pass `0` in a lab.
+[user manual](docs/USER-MANUAL.md). `block_modules` defaults to `0`: the tool
+poisons, it does not block. Set it to `1` only for the overt posture that
+rejects every later module load, including the test fixture.
 
 ## Repository layout
 

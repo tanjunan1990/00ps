@@ -67,7 +67,7 @@ correctly-shaped dump of zeros.
 | `poison` | `1` | `1` = junk reads; `0` = deny opens with `-EACCES` |
 | `keep_bytes` | `65536` | Bytes per fd passed through unmodified, so file headers stay valid |
 | `junk_random` | `0` | `0` = zeros (reads as unmapped memory); `1` = random bytes |
-| `block_modules` | `1` | Reject all later module loads with `-EPERM` |
+| `block_modules` | `0` | Overt option: reject all later module loads with `-EPERM` |
 
 **Block mode (`poison=0`).** Opens of the four memory paths fail with `-EACCES`,
 including for root. The module falls back to this automatically if the read-path

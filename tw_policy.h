@@ -397,6 +397,23 @@ static inline bool tw_policy_scan_write(size_t count)
 	return count != 0;
 }
 
+/*
+ * §7 — the source-side response, for a page copied into a collector's
+ * bounce buffer before it is hashed or compressed.
+ *
+ * The copy itself is not an export and does not confirm.  It is the right
+ * place to act because it is upstream of the collector's own digest and
+ * deflate: a page replaced here stays consistent through both.  Rewrite when
+ * the actor is already marked (the module-load pre-arm) or when the copied
+ * page carries the canary (content confirmation).  An unreadable scan is not
+ * a licence to rewrite: it is recorded as unreadable, never as a match.
+ */
+static inline bool tw_policy_sanitize_copy(bool actor_marked,
+					   enum tw_content content)
+{
+	return actor_marked || content == TW_CONTENT_PRESENT;
+}
+
 /* ------------------------------------------------------------------ */
 /* §6 — the confirmation rule, stated once                             */
 /* ------------------------------------------------------------------ */
