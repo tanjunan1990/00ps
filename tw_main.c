@@ -1275,12 +1275,14 @@ MODULE_PARM_DESC(deceive,
 #define TW_DECEIVE_SLOTS  64
 #define TW_DECEIVE_WINDOW (300 * HZ)
 
-/* Small writes are format metadata, not payload.  LiME writes a 32-byte header
- * ("EMiL", version, range) before its first page; rewriting that with random
- * bytes produces an image that fails its own magic check -- a louder tell than
- * the one the deception exists to avoid.  Payload pages are >= 4 KiB, so a
- * threshold below one page keeps headers while still covering every page. */
-#define TW_MIN_REWRITE 256
+/* LiME writes a 32-byte range header ("EMiL", version, start/end address)
+ * before each System RAM range.  That header is the only export write passed
+ * through once the actor is marked; every other write is rewritten, including
+ * sub-page chunks.  A collector can forge this header -- the durable fix is
+ * the page-copy rewrite (R11) -- but a size threshold cannot: it treats every
+ * small payload write as metadata. */
+#define TW_LIME_HEADER_LEN 32
+#define TW_LIME_MAGIC      0x4c694d45u
 
 struct tw_deceive {
 	pid_t         tgid;
@@ -1311,6 +1313,25 @@ static bool tw_is_deceptive(pid_t tgid)
 	hit = (e->tgid == tgid) && time_before(jiffies, e->until);
 	spin_unlock_irqrestore(&deceive_lock, flags);
 	return hit;
+}
+
+/* True only for a complete LiME range header.  The header is written as one
+ * 32-byte kernel_write, so a payload split into smaller writes cannot match
+ * this check and is rewritten. */
+static bool tw_is_lime_range_header(const void *buf, size_t count)
+{
+	u32 magic, version;
+
+	if (count != TW_LIME_HEADER_LEN)
+		return false;
+	if (copy_from_kernel_nofault(&magic, buf, sizeof(magic)))
+		return false;
+	if (magic != TW_LIME_MAGIC)
+		return false;
+	if (copy_from_kernel_nofault(&version, (const u8 *)buf + sizeof(magic),
+				     sizeof(version)))
+		return false;
+	return version == 1;
 }
 
 /* Replace n bytes of the caller's buffer with random bytes.  memcpy rather than
@@ -1394,7 +1415,7 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 		if (d.confirmed)
 			tw_mark_deceptive(a.tgid);
 		if ((d.confirmed || tw_is_deceptive(a.tgid)) &&
-		    count >= TW_MIN_REWRITE)
+		    !tw_is_lime_range_header(buf, count))
 			poisoned = tw_rewrite((void *)buf, count);
 	}
 

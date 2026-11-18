@@ -57,6 +57,7 @@ static unsigned int len = 4096;
 static unsigned int chunk;
 static unsigned int pad;
 static unsigned int delay_s;
+static int lime_header;
 static char *file = "/tmp/tw-out.bin";
 
 module_param(mode, int, 0444);
@@ -65,12 +66,22 @@ module_param(len, uint, 0444);
 module_param(chunk, uint, 0444);
 module_param(pad, uint, 0444);
 module_param(delay_s, uint, 0444);
+module_param(lime_header, int, 0444);
 module_param(file, charp, 0444);
 
-/* What actually leaves the machine: the filler plus the copied region. */
+struct tw_lime_hdr {
+	u32 magic;
+	u32 version;
+	u64 s_addr;
+	u64 e_addr;
+	u8 reserved[8];
+} __packed;
+
+/* What actually leaves the machine: the optional LiME header, the filler and
+ * the copied region. */
 static unsigned int tw_total(void)
 {
-	return pad + len;
+	return (lime_header ? sizeof(struct tw_lime_hdr) : 0) + pad + len;
 }
 
 static struct delayed_work tw_dwork;
@@ -90,10 +101,17 @@ static int tw_export(void)
 		return PTR_ERR(f);
 	}
 
+	if (lime_header) {
+		n = kernel_write(f, tw_buf, sizeof(struct tw_lime_hdr), &pos);
+		if (n < 0)
+			goto out;
+		off = sizeof(struct tw_lime_hdr);
+	}
+
 	if (!chunk) {
-		n = kernel_write(f, tw_buf, tw_total(), &pos);
+		n = kernel_write(f, tw_buf + off, tw_total() - off, &pos);
 		pr_info("tw_fixture: exported %u bytes in one write (%zd)\n",
-			tw_total(), n);
+			tw_total() - off, n);
 	} else {
 		while (off < tw_total()) {
 			unsigned int c = min(chunk, tw_total() - off);
@@ -104,8 +122,10 @@ static int tw_export(void)
 			off += c;
 		}
 		pr_info("tw_fixture: exported %u bytes in %u-byte chunks\n",
-			tw_total(), chunk);
+			tw_total() - (lime_header ? sizeof(struct tw_lime_hdr) : 0),
+			chunk);
 	}
+out:
 
 	filp_close(f, NULL);
 	return 0;
@@ -113,20 +133,32 @@ static int tw_export(void)
 
 static void tw_fill_buffer(void)
 {
+	unsigned int hdr = lime_header ? sizeof(struct tw_lime_hdr) : 0;
+
 	if (!tw_buf)
 		return;
+
+	if (lime_header) {
+		struct tw_lime_hdr *h = (struct tw_lime_hdr *)tw_buf;
+
+		memset(h, 0, sizeof(*h));
+		h->magic = 0x4c694d45;
+		h->version = 1;
+		h->s_addr = 0x1000;
+		h->e_addr = 0x1fff;
+	}
 
 	/* The filler is never host memory, so a match inside it is impossible
 	 * and its only job is to shift where the real bytes land. */
 	if (pad)
-		memset(tw_buf, 0x5a, pad);
+		memset(tw_buf + hdr, 0x5a, pad);
 
 	if (mode == 1) {
 		/* Negative control: an export through the very same primitive,
 		 * carrying bytes that are not host memory. If the sensor
 		 * confirms this, it is confirming on the primitive rather than
 		 * on the content, which §6 forbids. */
-		get_random_bytes(tw_buf + pad, len);
+		get_random_bytes(tw_buf + hdr + pad, len);
 		return;
 	}
 
@@ -134,16 +166,16 @@ static void tw_fill_buffer(void)
 	 * bad pointer must fail loudly here rather than oops the host. */
 	if (!ptr) {
 		pr_err("tw_fixture: mode=%d needs ptr=<kernel VA>\n", mode);
-		memset(tw_buf + pad, 0, len);
+		memset(tw_buf + hdr + pad, 0, len);
 		return;
 	}
-	if (copy_from_kernel_nofault(tw_buf + pad, (const void *)ptr, len)) {
+	if (copy_from_kernel_nofault(tw_buf + hdr + pad, (const void *)ptr, len)) {
 		pr_err("tw_fixture: cannot read %u bytes from %px\n", len, (void *)ptr);
-		memset(tw_buf + pad, 0, len);
+		memset(tw_buf + hdr + pad, 0, len);
 		return;
 	}
 	pr_info("tw_fixture: copied %u bytes from %px at offset %u\n",
-		len, (void *)ptr, pad);
+		len, (void *)ptr, hdr + pad);
 }
 
 static void tw_work_fn(struct work_struct *w)
