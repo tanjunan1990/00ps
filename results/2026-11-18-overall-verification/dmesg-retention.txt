@@ -1,0 +1,7 @@
+LiME disk dump: 8,586,055,872 bytes / 4096-byte pages = ~2,096,205 export writes.
+LiME disk dmesg after the run: 1,050 kernel_write records retained (ring overwrote the rest).
+LiME TCP dump: same 8,586,055,872 bytes / 4096-byte sends = ~2,096,205 sends.
+LiME TCP dmesg after the run: 1,047 kernel_sendmsg records retained (ring overwrote the rest).
+The module was loaded with loud=1 for these runs.  The TCP path forces every
+rewritten chunk's record regardless of loud, so this is not only a test-only
+setting.

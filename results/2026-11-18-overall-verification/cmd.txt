@@ -1,0 +1,33 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU, Ubuntu 26.04
+Tree: 41fc0a5 (current main)
+No code changes were made during this verification.
+
+Build:
+  cd ~/vestige-overall
+  make -j4
+  make -C tools -j4
+  make test
+  make check
+
+Core suites (three passes):
+  sudo bash tests/host/run.sh
+  ./uaf_probe 30
+  ./open_race_probe fixed 10000
+  ./uring_open_probe fixed
+  ./uring_probe
+  ./bypass_probe
+  ./reopen_probe self|pid|ordinary fixed
+  reopen_probe bind /tmp/r5-bind fixed   # bind-mounted /proc/kcore file
+  tw_fixture lime_header=1, chunk=16     # R3 header + chunk test
+
+Tools:
+  LiME disk: insmod lime-7.0.0-1014-gcp.ko path=... format=lime
+  LiME TCP: path=tcp:4444 format=lime, nc listener
+  gcore: gcore -o ... PID
+  fmem: dd if=/dev/fmem bs=1M count=32
+  kcore: dd if=/proc/kcore bs=1M count=32 iflag=skip_bytes skip=65536
+  digest: LiME path=... format=lime digest=sha256
+
+Overhead:
+  find /usr -type f | sort | head -81763 > bench-files.txt
+  openread bench-files.txt, sensor off/on, alternating runs.

@@ -1,0 +1,6 @@
+control_size 4128 test_size 4128 nohdr_size 4096 one_size 4128
+control_header EMiL test_header EMiL
+control_has_canary True
+test_has_canary False
+nohdr_has_canary False
+one_has_canary False

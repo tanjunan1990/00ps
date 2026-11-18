@@ -1,0 +1,9 @@
+ok   control: ordinary file still maps
+ok   control: child maps the inherited ordinary file
+ok   open /proc/kcore succeeded (poison mode)
+ok   mmap of a bound channel: refused (EACCES)
+ok   splice off a bound channel: refused (EACCES)
+ok   read past the window is junk (two preads differ)
+ok   fork: child read past the window is junk too
+ok   fork: child mmap of the inherited channel refused
+# all checks passed

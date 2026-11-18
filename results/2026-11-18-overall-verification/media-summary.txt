@@ -1,0 +1,18 @@
+fmem-ctl-1.bin size=33554432 entropy=1.830 zeros=82.22%
+fmem-test-1.bin size=33554432 entropy=8.000 zeros=0.39%
+kcore-ctl-1.bin size=33554432 entropy=-0.000 zeros=100.00%
+kcore-test-1.bin size=33554432 entropy=8.000 zeros=0.39%
+fmem-ctl-2.bin size=33554432 entropy=1.830 zeros=82.22%
+fmem-test-2.bin size=33554432 entropy=8.000 zeros=0.39%
+kcore-ctl-2.bin size=33554432 entropy=-0.000 zeros=100.00%
+kcore-test-2.bin size=33554432 entropy=8.000 zeros=0.39%
+fmem-ctl-3.bin size=33554432 entropy=1.830 zeros=82.22%
+fmem-test-3.bin size=33554432 entropy=8.000 zeros=0.39%
+kcore-ctl-3.bin size=33554432 entropy=-0.000 zeros=100.00%
+kcore-test-3.bin size=33554432 entropy=8.000 zeros=0.39%
+gcore-ctl-1.138166 size=595400 secret_copies=1
+gcore-test-1.138166 size=423008 secret_copies=0
+gcore-ctl-2.138166 size=595400 secret_copies=1
+gcore-test-2.138166 size=423008 secret_copies=0
+gcore-ctl-3.138166 size=595400 secret_copies=1
+gcore-test-3.138166 size=423008 secret_copies=0

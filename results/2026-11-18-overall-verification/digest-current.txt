@@ -1,0 +1,5 @@
+image_sha 21e307b8856dd39a59e36587114d5df2fa5547ef98960c8e9c76a6059912c244
+sidecar_size 64
+sidecar_is_hex False
+sidecar_prefix 'KV¾\x88;\x87P¶@\x8c\xadee\x88Å\x17T\x95h^\xa0\x85\x0b,r.Y@mþæT\x00ØHé¡¾K¹'
+match False

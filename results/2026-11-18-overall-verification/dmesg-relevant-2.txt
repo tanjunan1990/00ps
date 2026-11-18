@@ -1,0 +1,20 @@
+[1214238.436279] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.436386] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.436491] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.436876] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.436980] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.437072] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.437196] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.437279] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.437554] tripwire: poisoning reads on fd 3 by pid 137321 (open_race_probe)
+[1214238.437817] tripwire: poisoning reads on fd 4 by pid 137321 (open_race_probe)
+[1214238.437921] tripwire: poisoning reads on fd 3 by pid 137321 (open_race_probe)
+[1214238.438017] tripwire: poisoning reads on fd 3 by pid 137321 (open_race_probe)
+[1214238.464951] tripwire: io_uring [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=0 owner=vmlinux task=user:137327(uring_open_prob) ns:137327 auid=1002 ses=829 ns=4026531836/4026531832/4026531833/4026531839
+[1214238.465029] tripwire: io_uring [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=0 owner=vmlinux task=user:137327(uring_open_prob) ns:137327 auid=1002 ses=829 ns=4026531836/4026531832/4026531833/4026531839
+[1214238.490897] tripwire: poisoning reads on fd 3 by pid 137332 (uring_probe)
+[1214238.491016] tripwire: io_uring [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=0 owner=vmlinux task=user:137332(uring_probe) ns:137332 auid=1002 ses=829 ns=4026531836/4026531832/4026531833/4026531839
+[1214238.491139] tripwire: io_uring [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=0 owner=vmlinux task=user:137332(uring_probe) ns:137332 auid=1002 ses=829 ns=4026531836/4026531832/4026531833/4026531839
+[1214238.515266] tripwire: poisoning reads on fd 3 by pid 137336 (bypass_probe)
+[1214238.541634] tripwire: poisoning reads on fd 3 by pid 137343 (reopen_probe)
+[1214238.564624] tripwire: poisoning reads on fd 3 by pid 137347 (reopen_probe)

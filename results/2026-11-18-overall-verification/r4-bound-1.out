@@ -1,0 +1,4 @@
+io_uring channel: res=-13 stable=0 (refused)
+pread channel:    res=256 stable=0
+uring differs from pread: 0
+io_uring ordinary file: res=64
