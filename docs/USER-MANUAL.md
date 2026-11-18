@@ -117,8 +117,9 @@ Pass at load time: `sudo insmod tripwire_lkm.ko <param>=<value> ...`
 
 Notes:
 
-- `keep_bytes` is per open file, not per read. A collector that seeks or reopens
-  restarts the window; this is a known limitation, fixed by the P1 merge.
+- `keep_bytes` is per open file, not per read. A collector that seeks backwards
+  with plain `read` drifts the sequential counter; a collector that reopens the
+  file creates a new file object that is not bound at all (see §9).
 - `junk_random=1` looks like memory smear and is more obviously artificial than
   zeros. Neither is structurally plausible; the decoy corpus replaces both.
 - If the read-path hooks cannot be armed, the module falls back to block mode
@@ -206,32 +207,61 @@ there. It is a fallback, not the intended posture.
 
 ## 9. Known limitations (this version)
 
-- Poisoning covers `read`, `pread64`, `readv`, `preadv` and `preadv2`.
-  `splice`, `sendfile`, `mmap`, `dup` and inherited descriptors are not covered
-  yet: the binding is keyed on `(tgid, fd)`, so a duplicated descriptor escapes
-  it, and path matching is still on the string the caller passed.
-- Channels are matched by the path string the caller passed, not the resolved
-  path. Relative paths, symlinks and bind mounts can evade classification.
-- The fd binding is keyed by `(tgid, fd)` in a 256-entry table; collisions can
-  bind the wrong file, and an implicit close at process exit is not tracked.
+The evidence for this list, including code references and the 2026-11-18
+external review, is in
+[GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md). This section is the
+operator-facing summary; where the two differ, the review has the detail.
+
+- Read poisoning covers `read`, `pread64`, `readv`, `preadv` and `preadv2`.
+  `mmap`, `splice`, `sendfile` and `copy_file_range` on a bound fd are
+  **refused**, not poisoned. `io_uring` reads of a bound fd are also refused.
+- The binding follows the `struct file` and its inode, so `fork()`, `dup()` and
+  an fd passed over a unix socket are covered. It does **not** follow a
+  **reopen**: `/proc/self/fd/N`, `/proc/<pid>/fd/N`, a bind mount or a symlinked
+  path creates a new file object and is not bound. Path classification is
+  string-based; only the exact known paths are classified.
+- The open-to-binding handoff is per-tgid: one pending bit in a 64-entry table.
+  Two concurrent opens in the same thread group can race — a decoy open that
+  returns first consumes the mark, and the channel fd is never bound. This is a
+  containment bypass, not just a missed record.
+- The binding table holds raw file pointers without a reference and has no
+  close hook. A sibling thread that closes the fd can free the file between the
+  fd lookup and the inode test (a use-after-free window); stale entries are
+  never cleared. No oops has been observed, and the window is not
+  stress-tested.
 - Export deception normally begins at the **first confirmation**. For a module
   that loads while the sensor is resident, an out-of-tree or unsigned module
   load pre-arms the response before its init runs, so every exported page is
   covered. For a module already resident, only content confirmation applies
   and the pages before the first marker page are real.
-- The pre-arm is a heuristic, not a confirmation: a legitimate out-of-tree
-  module writing through `kernel_write` during init would have that write
-  replaced. `deceive=0` disables the pre-arm with the rest of the response.
 - A collector exporting from a **workqueue** is detected but not contained: the
   worker is not the actor, and marking it would corrupt unrelated writes.
-- With `digest=<alg>`, the collector hashes the buffer before `kernel_write`,
-  so a rewritten export disagrees with its sidecar. Compressed output cannot be
-  content-confirmed. Both are recorded gaps.
-- `kernel_sendmsg` is not hooked, so kernel-to-network acquisition is invisible.
+- The module-load pre-arm is a heuristic, not a confirmation: a legitimate
+  out-of-tree module writing through `kernel_write` during init would have that
+  write replaced. `deceive=0` disables the pre-arm with the rest of the
+  response.
+- Path reads pass the first `keep_bytes` (64 KiB) through untouched. The TCP
+  export path uses the same 64 KiB window. On the `kernel_write` disk export
+  there is no fixed 64 KiB window: the leak is the pages before the first
+  marker page.
+- Exporter writes below **256 bytes** are never rewritten, even after
+  confirmation. A collector writing 16-byte chunks receives real memory; the
+  canary is still detected across the chunks, so the actor is recorded.
+- `io_uring` can **open** a channel without the open hook. The read refusal
+  only sees files already bound, so a fully io_uring open-and-read acquisition
+  is not covered.
+- With `digest=<alg>`, LiME hashes the buffer before `kernel_write`, so a
+  rewritten export disagrees with its sidecar. The digest is therefore a
+  tamper tell, not a self-consistent image; the report must not claim a
+  matching digest. Compressed output cannot be content-confirmed.
+- No eBPF, kdump/vmcore, swap, DMA or hypervisor coverage.
 - No concealment: `lsmod`, `/sys/module`, `dmesg` and the kprobe list all show
-  it, and the canary address is printed at load for the test fixture.
-- No eBPF, swap, DMA or hypervisor coverage.
-- Evidence lives only in `dmesg`; there is no ring buffer yet.
+  it; the canary address is printed at load for the test fixture; and the
+  parameters are root-writable by design, so root can disable the response or
+  `rmmod` the module.
+- Evidence lives only in `dmesg`; there is no ring buffer yet. Ordinary attempt
+  records are rate-limited to 10 per 5 seconds. Confirmations and refusals are
+  forced; the kernel prints the suppressed count.
 
 These are stated here because a manual that hides them teaches the operator to
 over-trust the tool.

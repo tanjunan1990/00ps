@@ -69,7 +69,7 @@ table; R-DEC-9 and R-DEC-10 are added here because the proposal's bar is
 | R-DEC-1 | Collector completes normally | run each tool | exit 0, no error shown | MET (AVML, gcore, LiME) |
 | R-DEC-2 | Size matches what was requested / the control | compare with control | within run-to-run variation | **FAIL** — AVML +2.2 GB; gcore −29% |
 | R-DEC-3 | Format valid: header, magic, range descriptors | parse header | `EMiL`, sane ranges / ELF | MET |
-| R-DEC-4 | Digest self-consistent (collector hashes the poisoned bytes) | LiME `digest=` sidecar | sidecar matches file | **NOT TESTED** — risk noted in design §7.2 |
+| R-DEC-4 | Digest self-consistent (collector hashes the poisoned bytes) | LiME `digest=` sidecar | sidecar matches file | **NOT TESTED** — source-verified 2026-11-18: LiME hashes before `kernel_write`, the build rewrites in the `kernel_write` pre-handler, so this cannot pass as built. See [`GAP-REVIEW-2026-11-18.md`](GAP-REVIEW-2026-11-18.md) R11 and design §7.2 |
 | R-DEC-5 | Content structurally plausible: varied, non-zero, realistic entropy and strings | `/tmp/stats`, `strings` | inside the range of a real dump | **FAIL** — entropy 8.000 vs 3.008; zeros 0.4% vs 72.4%; no kernel strings |
 | R-DEC-6 | Differs per acquisition, like real memory | repeat runs | sizes/content differ | **FAIL** — three AVML runs byte-identical in size |
 | R-DEC-7 | Timing in the range of a real acquisition | time the dump | not faster than plausible | **NOT TESTED** |
@@ -173,6 +173,17 @@ P4 cannot be claimed.
   concealment is abandoned.
 - **Evaluation:** the negative set and 10 repeats on AVML and LiME disk. Cheap,
   and currently the largest hole in the evidence.
+
+## 10. External gap review (2026-11-18)
+
+A 12-row external review was checked against the tree. Eleven rows are accurate
+as stated; R1 is accurate in substance but describes the wrong mechanism. R1–R5
+(file lifetime, per-tgid open race, the <256-byte rewrite gate, io_uring open,
+and reopen/alias identity) and R11 (digest ordering) are not yet rows in this
+matrix and are open. The adjacent `tw_rewrite()` writable-buffer crash path
+found in the same pass is also unrepresented. R6–R10 and R12 map to R-COV-9/11,
+R-SCOPE-3, R-DEC-5/10, R-PER-1/R-STL-3 and R-NF-1. The verification and
+evidence are in [GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md).
 
 Ethics note: persistence plus stealth is rootkit-shaped. The report should say
 plainly that this is a lab prototype for authorised testing, and the manual

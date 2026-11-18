@@ -131,7 +131,9 @@ every later module load**, including the test fixture — pass `0` in a lab.
 
 Start at [docs/README.md](docs/README.md). The two documents to read first are
 the [final design](docs/superpowers/specs/2026-11-03-final-design.md) and the
-[project plan](docs/PROJECT-PLAN.md).
+[project plan](docs/PROJECT-PLAN.md). The 2026-11-18 external gap review and
+what was verified from it are in
+[docs/GAP-REVIEW-2026-11-18.md](docs/GAP-REVIEW-2026-11-18.md).
 
 ## Requirements
 

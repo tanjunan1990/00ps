@@ -95,6 +95,13 @@ The contributions are:
    planted content present. Reports of security tools rarely include the run
    that would falsify them; we make it a required case.
 
+> **Claim check (2026-11-18).** Contribution 3 is the design target, not the
+> current build. The code rewrites at `kernel_write`, after LiME has hashed the
+> buffer, so the sidecar disagrees with the file; the build does not produce a
+> matching digest. See
+> [GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md) R11. Do not submit this
+> claim until the page-copy rewrite is implemented and tested.
+
 We also state what the tool does not do. A validation-aware examiner who plants
 a known string and searches the image will find it absent, and will know the
 image was altered — though they will not recover the memory. DMA, hypervisor
@@ -290,6 +297,12 @@ before they see the image. Rewriting one layer earlier, at the page-copy
 primitive that fills the collector's bounce buffer, makes the collector hash
 the substituted bytes and emit a self-consistent image. The same reasoning
 applies to any collector that validates its own output.
+
+> **Status (2026-11-18).** This paragraph describes where the rewrite should
+> happen, not where it does. The build rewrites at the `kernel_write` wrapper,
+> after LiME has hashed, so the sidecar covers the real bytes and the file is
+> tamper-evident. The page-copy rewrite is still P3 in the design. See
+> [GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md) R11.
 
 The content of the substitution is not zeros. Zeros are a fingerprint in
 themselves, and some collectors elide all-zero blocks [15], which can collapse
