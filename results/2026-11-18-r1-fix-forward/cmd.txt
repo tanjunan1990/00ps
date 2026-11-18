@@ -1,0 +1,28 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU, Ubuntu 26.04
+Fix commit: c92da40 "fix(r1): pin the fd lookup with the 7.0 file-ref API"
+Base: 5eabf0a (a0d3596 fix + LiME digest result)
+Tested source: c92da40; on the VM the same file was produced by applying the
+c92da40 patch to 5eabf0a. sha256(tw_main.c) local = VM =
+15bd37cdba3b5647bbf80e52262552ab27c1ebbc0089d834576fb6c4b5c77255.
+
+# Build
+cd ~/vestige-r1 && make -j4
+make -C tools -j4
+make test
+make check
+
+# Runtime: close/read race
+cc -O2 -std=gnu11 -pthread -Wall -Wextra -o uaf_probe tests/host/uaf_probe.c
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./uaf_probe 60
+sudo dmesg | grep -Ei 'BUG:|KASAN|KFENCE|Oops|general protection|use-after-free|WARNING'
+sudo rmmod tripwire_lkm
+
+# Runtime: 256 concurrent readers, ref-leak check
+cc -O2 -std=gnu11 -pthread -Wall -Wextra -o many_readers many_readers.c
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./many_readers 256 10
+sudo grep -E '^filp ' /proc/slabinfo   # before and after
+
+# Host note: CONFIG_KASAN is not set. KFENCE was set to sample_interval=100;
+# it did not report on either the baseline or the fixed tree.

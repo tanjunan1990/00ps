@@ -1,0 +1,34 @@
+Host: df-proj (GCP, asia-southeast1-a), 7.0.0-1014-gcp, 4 vCPU
+Commit under test: a0d3596 "Push Fix #1"
+Baseline: 335ef4c
+
+# Build the pushed fix
+git checkout a0d3596
+make clean && make -j4
+# -> FAIL: struct file has no f_count; fput implicit declaration
+
+# Build the baseline
+git worktree add ~/vestige-base 335ef4c
+cd ~/vestige-base && make -j4
+# -> PASS
+
+# Local-only compatibility patch, for analysis only (NOT the pushed commit):
+#   include <linux/file.h>
+#   atomic_long_inc_not_zero(&file->f_count) -> file_ref_get(&file->f_ref)
+cd ~/vestige-verify-patched && make -j4
+# -> PASS
+
+# Runtime probe (patched copy only)
+cc -O2 -std=gnu11 -pthread -Wall -Wextra -o uaf_probe tests/host/uaf_probe.c
+sudo insmod tripwire_lkm.ko block_modules=0 loud=1
+sudo ./uaf_probe 30
+sudo dmesg | grep -Ei 'BUG:|KASAN|KFENCE|Oops|general protection|use-after-free'
+sudo rmmod tripwire_lkm
+
+# Baseline runtime probe
+sudo insmod ~/vestige-base/tripwire_lkm.ko block_modules=0 loud=1
+sudo ./uaf_probe 60
+
+# KASAN is not enabled on this kernel:
+#   # CONFIG_KASAN is not set
+# KFENCE was set to sample_interval=100; the baseline probe did not trip it.
