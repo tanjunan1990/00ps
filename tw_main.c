@@ -61,9 +61,9 @@
 #include <linux/uaccess.h>
 #include <linux/uio.h>
 #include <linux/fs.h>
+#include <linux/file.h>
 #include <linux/fdtable.h>
 #include <linux/rcupdate.h>
-#include <linux/atomic.h>
 #include <linux/ptrace.h>
 
 /* The installed headers omit <linux/tainted.h> on 7.0, but struct module
@@ -179,8 +179,8 @@ MODULE_PARM_DESC(loud, "1 = print every record without rate limiting (test only)
 /* Resolve an fd to its struct file and PIN it.
  *
  * fget() is not exported to modules, so this walks current->files under RCU
- * and then takes its own reference with atomic_long_inc_not_zero().  The
- * caller MUST fput() the returned file.
+ * and takes a reference with get_file_rcu(), the kernel's RCU-safe file
+ * lookup.  The caller MUST fput() the returned file.
  *
  * Why the reference is not optional: the fd table's reference can disappear
  * (another thread closes the fd) at any point after the RCU section.  Without
@@ -192,7 +192,7 @@ static struct file *tw_fd_file_ref(int fd)
 {
 	struct files_struct *files = current->files;
 	struct fdtable *fdt;
-	struct file *file = NULL, *ret = NULL;
+	struct file *ret = NULL;
 
 	if (!files || fd < 0)
 		return NULL;
@@ -200,9 +200,7 @@ static struct file *tw_fd_file_ref(int fd)
 	rcu_read_lock();
 	fdt = files_fdtable(files);
 	if (fd < fdt->max_fds)
-		file = rcu_dereference_raw(fdt->fd[fd]);
-	if (file && atomic_long_inc_not_zero(&file->f_count))
-		ret = file;
+		ret = get_file_rcu(&fdt->fd[fd]);
 	rcu_read_unlock();
 	return ret;
 }
