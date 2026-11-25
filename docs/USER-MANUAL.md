@@ -104,7 +104,7 @@ Pass at load time: `sudo insmod tripwire_lkm.ko <param>=<value> ...`
 | Parameter | Default | Meaning |
 |---|---|---|
 | `poison` | `1` | `1` = the open succeeds and reads are junked; `0` = opens of the memory channels fail with `-EACCES` |
-| `keep_bytes` | `65536` | Bytes at the start of each poisoned file passed through untouched, so headers (ELF, LiME) stay valid |
+| `keep_bytes` | `65536` | Bytes of `/proc/kcore` passed through before junk, so its ELF header stays valid. Raw devices (`/dev/mem`, `/dev/crash`, `/dev/fmem`) and `/proc/<pid>/mem` are junked from byte 0 |
 | `junk_random` | `1` | `1` = random bytes (default; zeros can be elided by a collector, collapsing the dump); `0` = zeros |
 | `deceive` | `1` | `1` = rewrite confirmed exports, poison `ptrace` PEEK and `process_vm_readv`, and pre-arm out-of-tree module loads; `0` = detect only |
 | `loud` | `0` | test only: print every record without the printk rate limiter |
@@ -244,10 +244,11 @@ operator-facing summary; where the two differ, the review has the detail.
   out-of-tree module writing through `kernel_write` during init would have that
   write replaced. `deceive=0` disables the pre-arm with the rest of the
   response.
-- Path reads pass the first `keep_bytes` (64 KiB) through untouched. The TCP
-  export path uses the same 64 KiB window. On the `kernel_write` disk export
-  there is no fixed 64 KiB window: the leak is the pages before the first
-  marker page.
+- Path reads of `/proc/kcore` pass the first `keep_bytes` (64 KiB) through
+  untouched; raw devices (`/dev/mem`, `/dev/crash`, `/dev/fmem`) and
+  `/proc/<pid>/mem` are junked from byte 0. The TCP export path uses its own
+  64 KiB window. On the `kernel_write` disk export there is no fixed 64 KiB
+  window: the leak is the pages before the first marker page.
 - The only export writes passed through after confirmation are a complete
   **32-byte LiME range header** (`EMiL`, version 1), LiME's ASCII-hex
   **digest sidecar** (recognised by its digest suffix and hex content), and a

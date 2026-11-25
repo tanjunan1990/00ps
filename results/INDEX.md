@@ -19,7 +19,7 @@ to deception routes; for detect-only routes it is `—`.
 | P-URING | `uring_probe` (liburing) | io_uring read of a bound `/proc/kcore` fd | 1 | 1 | 1 | — | refused `-EACCES`; before the fix the same read returned stable real bytes while `pread` was junk; ordinary file unaffected; see `2026-11-17-io-uring/` |
 | P-FMEM | `dd` via fmem module | `/dev/fmem` | 1 | 1 | 1 | — | control 77.9% zeros / entropy 2.22; deployed 0.4% / 8.00; first 64 KiB identical; binding recorded; see `2026-11-17-fmem/` |
 | P-ROW1-REP | AVML ×3, `gcore` ×3 | `/proc/kcore`, `/proc/<pid>/mem` | 6 | 6 | 6 | — | 5/5 AVML and 4/4 gcore across sessions; but dumps are detectably fake: entropy 8.00 vs 3.01, zeros 0.4% vs 72.4%, no kernel strings, size differs; see `2026-11-18-row1-repeats/` |
-| P-DD-DEVMEM | `dd` | `/dev/mem` | | | | | |
+| P-DD-DEVMEM | `dd` | `/dev/mem` | 1 | 1 | 1 | — | junked from byte 0; `STRICT_DEVMEM` stops full run; see `2026-11-25-devmembytes/` |
 | P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
 | P-GCORE | `gcore` | `/proc/<pid>/task/<tid>/mem` + `pread64` | 2 | 1 | 1 | — | contained only after the task alias; see `2026-11-16-gcore/` |
 | P-PTRACE | `ptrace_peek` | `ptrace` PEEKDATA | 1 | 1 | 1 | — | poisoned return word under `deceive=1`; see `2026-11-25-trace-poison/` |

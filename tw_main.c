@@ -161,15 +161,15 @@ module_param(poison, bool, 0644);
 MODULE_PARM_DESC(poison,
 		 "1 = serve junk reads on memory channels (default); 0 = deny opens");
 
-/* Stealth shaping: bytes at the start of each poisoned fd pass through
- * untouched, so headers (e.g. /proc/kcore ELF header + program headers)
- * stay valid and tools fail silently on content instead of loudly on
- * magic bytes.  Past the window, reads are zero-filled by default --
- * zero pages read as unmapped/swapped memory, which is ordinary. */
+/* Stealth shaping: bytes at the start of /proc/kcore pass through untouched,
+ * so its ELF header + program headers stay valid and tools fail silently on
+ * content instead of loudly on magic bytes.  Raw channels (/dev/mem,
+ * /dev/crash, /dev/fmem) and /proc/<pid>/mem have no header, so they are
+ * junked from byte 0 (see tw_keep_bytes()). */
 static unsigned long keep_bytes = 65536;
 module_param(keep_bytes, ulong, 0644);
 MODULE_PARM_DESC(keep_bytes,
-		 "bytes per poisoned fd passed through unmodified before junk (default 65536)");
+		 "bytes of /proc/kcore passed through before junk (default 65536); raw devices junk from byte 0");
 
 static bool junk_random = true;
 module_param(junk_random, bool, 0644);
@@ -342,6 +342,19 @@ static bool poison_is_channel(struct file *file)
 static bool tw_file_is_channel(struct file *file)
 {
 	return poison_is_channel(file) || tw_channel_id_match(file);
+}
+
+/* Only /proc/kcore carries a header worth preserving (the ELF header and
+ * program headers).  The raw channels -- /dev/mem, /dev/crash, /dev/fmem --
+ * and /proc/<pid>/mem are headerless, so their first keep_bytes are NOT
+ * passed through: they are junked from byte 0.  Aliases opened through
+ * /proc/self/fd/N carry a different dentry name and are junked in full too. */
+static unsigned long tw_keep_bytes(const struct file *file)
+{
+	if (file && file->f_path.dentry &&
+	    !strcmp(file->f_path.dentry->d_name.name, "kcore"))
+		return keep_bytes;
+	return 0;
 }
 
 /* Learn the canonical channel inodes before the hooks are armed.  The open
@@ -865,6 +878,7 @@ static int tw_read_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	if (n > 0) {
 		u64 start;
+		unsigned long keep = tw_keep_bytes(ctx->file);
 
 		if (ctx->off >= 0) {
 			start = (u64)ctx->off;
@@ -873,10 +887,10 @@ static int tw_read_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 			start = poison_bump(ctx->file, (u64)n);
 		}
 
-		if (start >= keep_bytes) {
+		if (start >= keep) {
 			junkify(ctx->buf, n);
-		} else if (start + (u64)n > keep_bytes) {
-			long skip = (long)(keep_bytes - start);
+		} else if (start + (u64)n > keep) {
+			long skip = (long)(keep - start);
 
 			junkify((u8 __user *)ctx->buf + skip, n - skip);
 		}
@@ -924,14 +938,14 @@ struct iov_ctx {
 };
 
 static void junkify_iov(const struct iovec __user *iovp, int iovcnt,
-			u64 start, long n)
+			u64 start, long n, unsigned long keep)
 {
 	struct iovec iov[8];
 	long left = n;
 	u64 real_left = 0;
 
-	if (start < keep_bytes)
-		real_left = min_t(u64, (u64)n, keep_bytes - start);
+	if (start < keep)
+		real_left = min_t(u64, (u64)n, keep - start);
 
 	while (left > 0 && iovcnt > 0) {
 		int c = min(iovcnt, (int)ARRAY_SIZE(iov));
@@ -1043,6 +1057,7 @@ static int tw_iov_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	if (n > 0) {
 		u64 start;
+		unsigned long keep = tw_keep_bytes(ctx->file);
 
 		if (ctx->off >= 0) {
 			start = (u64)ctx->off;
@@ -1050,7 +1065,7 @@ static int tw_iov_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		} else {
 			start = poison_bump(ctx->file, (u64)n);
 		}
-		junkify_iov(ctx->iov, ctx->iovcnt, start, n);
+		junkify_iov(ctx->iov, ctx->iovcnt, start, n, keep);
 	}
 
 	if (ctx->file)
