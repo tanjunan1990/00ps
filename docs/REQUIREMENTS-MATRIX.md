@@ -39,7 +39,7 @@ made here.
 | R-DET-1 | Record opens of the five memory channels | run a collector | record with attribution | MET |
 | R-DET-2 | Confirm by content, not by volume | LiME disk/tcp | canary in export buffer | MET (3/3, 1/1) |
 | R-DET-3 | Attribute: owner, task, session, namespaces; unknown recorded as unknown | inspect records | four fields present | MET |
-| R-DET-4 | Record `process_vm_readv` and `ptrace` (detect only) | `tw_pvm`, gcore | record appears | MET |
+| R-DET-4 | Record `process_vm_readv` and `ptrace` | `tw_pvm`, gcore, `ptrace_peek` | record appears | MET (poisoned under `deceive=1`) |
 | R-DET-5 | Ordinary activity must not confirm | `N-*` cases | zero confirmations | **NOT TESTED** — every `N-*` row empty |
 
 ## 3. Coverage
@@ -57,6 +57,7 @@ made here.
 | R-COV-9 | eBPF acquisition | — | — | OUT — proposal scopes it as future work |
 | R-COV-10 | Module loaded before the sensor | — | — | OUT — never bound; stated |
 | R-COV-11 | DMA, hypervisor, firmware, cold boot | — | — | OUT — below the observation point |
+| R-COV-12 | `ptrace` PEEK + `process_vm_readv` poisoned (`deceive=1`) | `ptrace_peek`, `tw_pvm` | secret absent | MET (`results/2026-11-25-trace-poison/`) |
 
 ## 4. Deception — the examiner believes the output is legitimate
 

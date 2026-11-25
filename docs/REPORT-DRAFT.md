@@ -367,7 +367,8 @@ Generated from the source at submission; the table below is the current set.]*
 | `__x64_sys_mmap`, `splice`, `sendfile64`, `copy_file_range` | kprobe | refuse mapping / kernel-side copy of a bound or learned channel | implemented (`-EACCES`) |
 | page-copy primitive | kprobe | export deception | planned |
 | `do_init_module`, `load_module` | kprobe | module-load evidence, blocking | implemented |
-| `__x64_sys_process_vm_readv` | kprobe | detect only | detect only (armed) |
+| `__x64_sys_process_vm_readv` | kretprobe (+kprobe refuse) | poison returned iovecs (`deceive=1`), refuse (`block_traces=1`) | implemented, deceptive |
+| `__x64_sys_ptrace` (PEEKDATA/PEEKTEXT) | kretprobe (+kprobe refuse) | poison the returned word (`deceive=1`), refuse (`block_traces=1`) | implemented, deceptive |
 | `io_read` | kprobe | io_uring reads | refuse when the file is bound or its inode is a learned channel (EACCES) |
 | `bpf()` / LSM program load | kprobe / LSM | eBPF attempt | planned |
 
@@ -550,25 +551,25 @@ run. The sensor produced zero confirmations and zero `kernel_write` successes,
 full case matrix, including the chunked and containment cases, passed 33 of 33
 assertions.
 
-#### 6.5 Detect-only routes
+#### 6.5 Trace routes (ptrace PEEK / process_vm_readv)
 
-`process_vm_readv` never opens a path, so the path response cannot see it, and
-poisoning it would break every profiler and debugger. A target process holding a
-32-byte secret was read with a minimal `process_vm_readv` tool: the sensor
-recorded the call once, and the secret was still returned. That is the stated
-posture — detection without containment — rather than an untested claim.
-
-`ptrace` PEEK/POKE is hooked on the same basis. No tool in the evaluation set
-exercised it: `gcore`, which looked like a ptrace tool, read through
-`/proc/<pid>/task/<tid>/mem` with `pread64` and was contained after the task
-alias was added to the classifier.
+These routes read another process's memory without opening a path, so the path
+response cannot see them. Under `deceive=1` the sensor now poisons the returned
+bytes instead of only recording them: a `ptrace` PEEK word is replaced in the
+syscall's return register, and `process_vm_readv`'s local buffers are junked
+after the kernel fills them. A target process holding a known secret was read
+with both a minimal `process_vm_readv` tool and a minimal PEEK tracer: the
+secret was present in the control (sensor absent) and absent with `deceive=1`,
+and present again with `deceive=0` (detect-only). Poisoning these routes also
+breaks debuggers/profilers that read memory through them; `deceive=0` restores
+detect-only and `block_traces=1` refuses them outright (see §7).
 
 #### 6.6 Pending
 
 Ten repetitions per case are not yet run; the three paired runs in §6.1 and
-§6.2 are the current rate. The overhead benchmark is in §6.3. Whether
-`process_vm_readv` and `ptrace` can be deceived without breaking debuggers
-remains an open question, and neither is estimated here.
+§6.2 are the current rate. The overhead benchmark is in §6.3. The ptrace/PVM
+poison is a single paired run (`results/2026-11-25-trace-poison/`), not yet
+repeated ten times, and its overhead is not yet measured.
 
 ### 7. Discussion and limitations
 

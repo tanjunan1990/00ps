@@ -86,7 +86,7 @@ Expected:
 tripwire: canary planted at <addr> len 4096 pages 64
 tripwire: open hook armed on do_sys_openat2
 tripwire: capability manifest -- export boundary (optional, ...): ARMED (kernel_write)
-tripwire: trace routes: ptrace armed, process_vm_readv armed (detect only)
+tripwire: trace routes: ptrace armed, process_vm_readv armed (poisoned)
 tripwire: read family: read pread64 readv preadv preadv2
 tripwire: export response: DECEIVE (confirmed actor, random bytes)
 tripwire: loaded (detect + resist; memory channels POISONED (junk reads))
@@ -106,10 +106,10 @@ Pass at load time: `sudo insmod tripwire_lkm.ko <param>=<value> ...`
 | `poison` | `1` | `1` = the open succeeds and reads are junked; `0` = opens of the memory channels fail with `-EACCES` |
 | `keep_bytes` | `65536` | Bytes at the start of each poisoned file passed through untouched, so headers (ELF, LiME) stay valid |
 | `junk_random` | `1` | `1` = random bytes (default; zeros can be elided by a collector, collapsing the dump); `0` = zeros |
-| `deceive` | `1` | `1` = rewrite a confirmed export and the actor's later exports; `0` = detect only |
+| `deceive` | `1` | `1` = rewrite confirmed exports, poison `ptrace` PEEK and `process_vm_readv`, and pre-arm out-of-tree module loads; `0` = detect only |
 | `loud` | `0` | test only: print every record without the printk rate limiter |
 | `block_modules` | `0` | `1` = reject every later module load with `-EPERM` (overt; off by default) |
-| `block_traces` | `0` | `1` = deny `ptrace` and `process_vm_readv` outright. Breaks every debugger and profiler on the host; use it only in prevention mode |
+| `block_traces` | `0` | `1` = deny `ptrace` and `process_vm_readv` outright (overt `-EPERM`). Poisoning under `deceive=1` is the deceptive alternative |
 
 Notes:
 
@@ -196,7 +196,7 @@ visible, not silent.
 | Poison (default) | `poison=1` | the open succeeds, reads past `keep_bytes` are junk |
 | Block | `poison=0` | memory-channel opens fail with `-EACCES` |
 | Prevention | `poison=0 block_traces=1` | channel opens, `ptrace` and `process_vm_readv` all fail; no dump is produced |
-| Export detect-only | `deceive=0` | record the export, never rewrite and never pre-arm. Path poisoning is unaffected |
+| Deception off | `deceive=0` | record exports and trace reads, never rewrite or poison them. Path poisoning (`poison=`) is unaffected |
 
 Block mode is **overt**: the collector sees the failure and knows something is
 there. It is a fallback, not the intended posture.
@@ -235,6 +235,11 @@ operator-facing summary; where the two differ, the review has the detail.
   and the pages before the first marker page are real.
 - A collector exporting from a **workqueue** is detected but not contained: the
   worker is not the actor, and marking it would corrupt unrelated writes.
+- `ptrace` PEEK and `process_vm_readv` are poisoned under `deceive=1`: the
+  returned word/buffer is junk, so an acquisition that reads another process's
+  memory without opening `/proc/<pid>/mem` is contained. This also means a
+  debugger or profiler that reads memory through these syscalls sees junk;
+  `deceive=0` restores detect-only and `block_traces=1` refuses them outright.
 - The module-load pre-arm is a heuristic, not a confirmation: a legitimate
   out-of-tree module writing through `kernel_write` during init would have that
   write replaced. `deceive=0` disables the pre-arm with the rest of the

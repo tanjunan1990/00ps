@@ -22,7 +22,8 @@ to deception routes; for detect-only routes it is `—`.
 | P-DD-DEVMEM | `dd` | `/dev/mem` | | | | | |
 | P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
 | P-GCORE | `gcore` | `/proc/<pid>/task/<tid>/mem` + `pread64` | 2 | 1 | 1 | — | contained only after the task alias; see `2026-11-16-gcore/` |
-| P-PVM-READV | custom | `process_vm_readv` | | | | | detect-only |
+| P-PTRACE | `ptrace_peek` | `ptrace` PEEKDATA | 1 | 1 | 1 | — | poisoned return word under `deceive=1`; see `2026-11-25-trace-poison/` |
+| P-PVM-READV | custom | `process_vm_readv` | 1 | 1 | 1 | — | poisoned under `deceive=1`; see `2026-11-25-trace-poison/` |
 | P-FIXTURE-CANARY | fixture `mode=0` | `__kernel_write` | | | | | |
 | P-SWEEP | custom | `/proc/<pid>/*` | | | | | detect-only |
 | C-LIME-DISK | LiME, sensor unloaded | module → `kernel_write` | 1 | — | 0 | — | control: 14 copies present, so the test is valid |

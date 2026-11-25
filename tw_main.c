@@ -954,6 +954,32 @@ static void junkify_iov(const struct iovec __user *iovp, int iovcnt,
 	}
 }
 
+/* Same as junkify_iov, but with no keep_bytes header window.  A ptrace PEEK
+ * word or a process_vm_readv region has no header to preserve, so the whole
+ * read is replaced. */
+static void junkify_iov_nokeep(const struct iovec __user *iovp, int iovcnt,
+			       long n)
+{
+	struct iovec iov[8];
+	long left = n;
+
+	while (left > 0 && iovcnt > 0) {
+		int c = min(iovcnt, (int)ARRAY_SIZE(iov));
+		int i;
+
+		if (copy_from_user_nofault(iov, iovp, c * sizeof(iov[0])))
+			break;
+		for (i = 0; i < c && left > 0; i++) {
+			long len = min_t(long, (long)iov[i].iov_len, left);
+
+			junkify((u8 __user *)iov[i].iov_base, len);
+			left -= len;
+		}
+		iovp += c;
+		iovcnt -= c;
+	}
+}
+
 static int tw_iov_entry_common(struct kretprobe_instance *ri,
 			       struct pt_regs *regs, s64 off)
 {
@@ -1402,7 +1428,8 @@ static const char *tw_export_sym = "kernel_write";
 static bool deceive = true;
 module_param(deceive, bool, 0644);
 MODULE_PARM_DESC(deceive,
-		 "1 = rewrite confirmed export buffers (default); 0 = detect only");
+		 "1 = rewrite confirmed export buffers and poison ptrace PEEK / "
+		 "process_vm_readv (default); 0 = detect only");
 
 #define TW_DECEIVE_SLOTS  64
 #define TW_DECEIVE_WINDOW (300 * HZ)
@@ -2103,15 +2130,23 @@ static struct kprobe tw_kp_load_module = {
 /* ------------------------------------------------------------------ */
 /* Trace-based routes: ptrace and process_vm_readv                     */
 /*                                                                     */
-/* Neither opens a path, so the path response cannot see them.  The    */
-/* position is detection only: poisoning ptrace would break every      */
-/* debugger, and process_vm_readv is the same act for a profiler.      */
-/* Recording the route is the honest response; whether it can be       */
-/* deceived safely is an open question and is stated as one.           */
+/* Neither opens a path, so the path response cannot see them.  Under  */
+/* deceive=1 the RETURNED bytes are poisoned: a PEEK word is junked    */
+/* before the tracer sees it, and process_vm_readv's local buffers are */
+/* junked after the kernel fills them.  This is the same response as a */
+/* read of /proc/<pid>/mem, just reached without a file.               */
+/*                                                                     */
+/* deceive=0 keeps detect-only.  block_traces=1 stays the overt        */
+/* alternative: refuse the call outright.  Poisoning PEEK/PVM also     */
+/* breaks debuggers/profilers that read memory through these routes -- */
+/* that is the price of containing them, and `deceive` is the switch.  */
 /* ------------------------------------------------------------------ */
 
 static bool tw_ptrace_armed, tw_pvm_armed;
+static bool tw_ptrace_ret_armed, tw_pvm_ret_armed;
 
+/* Overt prevention only: refuse the call.  Deception happens in the
+ * kretprobe, after the kernel has written the real bytes. */
 static int tw_pre_ptrace(struct kprobe *p, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->di;
@@ -2120,12 +2155,9 @@ static int tw_pre_ptrace(struct kprobe *p, struct pt_regs *regs)
 	struct tw_signals s;
 	struct tw_decision d;
 
-	/* Detect-only posture: record the memory-moving requests and let them
-	 * run.  Prevention posture: refuse ptrace outright, because denying
-	 * only PEEK still lets a debugger attach and synthesise a header-only
-	 * core -- an acquisition that "succeeds" while reading nothing. */
-	if (!block_traces &&
-	    req != PTRACE_PEEKDATA && req != PTRACE_PEEKTEXT &&
+	if (!block_traces)
+		return 0;
+	if (req != PTRACE_PEEKDATA && req != PTRACE_PEEKTEXT &&
 	    req != PTRACE_POKEDATA && req != PTRACE_POKETEXT)
 		return 0;
 
@@ -2134,16 +2166,68 @@ static int tw_pre_ptrace(struct kprobe *p, struct pt_regs *regs)
 	d = tw_policy_decide(&a, &s);
 	tw_record("ptrace", &a, &s, &d, 0, false);
 
-	if (block_traces) {
-		regs->ip = (unsigned long)deny_redirect_ret;
-		return 1;
-	}
-	return 0;
+	regs->ip = (unsigned long)deny_redirect_ret;
+	return 1;
 }
 
 static struct kprobe tw_kp_ptrace = {
 	.symbol_name = "__x64_sys_ptrace",
 	.pre_handler = tw_pre_ptrace,
+};
+
+struct ptrace_ctx {
+	bool peek;
+};
+
+static int tw_ptrace_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct ptrace_ctx *ctx = (struct ptrace_ctx *)ri->data;
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+	long req = (long)sregs->di;
+
+	ctx->peek = false;
+	if (req != PTRACE_PEEKDATA && req != PTRACE_PEEKTEXT)
+		return 1;              /* not a memory read */
+	ctx->peek = true;
+	return 0;
+}
+
+static int tw_ptrace_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct ptrace_ctx *ctx = (struct ptrace_ctx *)ri->data;
+	struct tw_attrib a;
+	struct tw_signals s;
+	struct tw_decision d;
+	size_t poisoned = 0;
+
+	if (!ctx->peek || block_traces)
+		return 0;
+
+	tw_attrib_fill(&a, regs->ip);
+	memset(&s, 0, sizeof(s));
+	d = tw_policy_decide(&a, &s);
+
+	/* ptrace(PTRACE_PEEKDATA/TEXT) returns the read word as the syscall's
+	 * RETURN VALUE (the `data` argument is not written on this glibc/kernel).
+	 * Replace the word in the return register; a negative value is an error
+	 * and is left alone. */
+	if (deceive && (long)regs->ax >= 0) {
+		u64 junk;
+
+		get_random_bytes(&junk, sizeof(junk));
+		regs->ax = (unsigned long)junk;
+		poisoned = sizeof(long);
+	}
+	tw_record("ptrace", &a, &s, &d, poisoned, false);
+	return 0;
+}
+
+static struct kretprobe tw_krp_ptrace = {
+	.kp.symbol_name = "__x64_sys_ptrace",
+	.entry_handler = tw_ptrace_entry,
+	.handler = tw_ptrace_ret,
+	.data_size = sizeof(struct ptrace_ctx),
+	.maxactive = 64,
 };
 
 static int tw_pre_pvm_readv(struct kprobe *p, struct pt_regs *regs)
@@ -2152,21 +2236,68 @@ static int tw_pre_pvm_readv(struct kprobe *p, struct pt_regs *regs)
 	struct tw_signals s;
 	struct tw_decision d;
 
+	if (!block_traces)
+		return 0;
+
 	tw_attrib_fill(&a, regs->ip);
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
 	tw_record("process_vm_readv", &a, &s, &d, 0, false);
 
-	if (block_traces) {
-		regs->ip = (unsigned long)deny_redirect_ret;
-		return 1;
-	}
-	return 0;
+	regs->ip = (unsigned long)deny_redirect_ret;
+	return 1;
 }
 
 static struct kprobe tw_kp_pvm_readv = {
 	.symbol_name = "__x64_sys_process_vm_readv",
 	.pre_handler = tw_pre_pvm_readv,
+};
+
+struct pvm_ctx {
+	const struct iovec __user *iov;
+	int iovcnt;
+};
+
+static int tw_pvm_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pvm_ctx *ctx = (struct pvm_ctx *)ri->data;
+	struct pt_regs *sregs = (struct pt_regs *)regs->di;
+
+	ctx->iov = (const struct iovec __user *)sregs->si;
+	ctx->iovcnt = (int)sregs->dx;
+	return 0;
+}
+
+static int tw_pvm_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pvm_ctx *ctx = (struct pvm_ctx *)ri->data;
+	struct tw_attrib a;
+	struct tw_signals s;
+	struct tw_decision d;
+	long n = regs_return_value(regs);
+	size_t poisoned = 0;
+
+	if (block_traces)
+		return 0;
+
+	tw_attrib_fill(&a, regs->ip);
+	memset(&s, 0, sizeof(s));
+	d = tw_policy_decide(&a, &s);
+
+	if (deceive && n > 0 && ctx->iov && ctx->iovcnt > 0) {
+		junkify_iov_nokeep(ctx->iov, ctx->iovcnt, n);
+		poisoned = (size_t)n;
+	}
+	tw_record("process_vm_readv", &a, &s, &d, poisoned, false);
+	return 0;
+}
+
+static struct kretprobe tw_krp_pvm_readv = {
+	.kp.symbol_name = "__x64_sys_process_vm_readv",
+	.entry_handler = tw_pvm_entry,
+	.handler = tw_pvm_ret,
+	.data_size = sizeof(struct pvm_ctx),
+	.maxactive = 64,
 };
 
 static int __init tw_init(void)
@@ -2278,15 +2409,25 @@ static int __init tw_init(void)
 				      : "available but OFF (default)");
 	}
 
-	/* Trace-based routes: detect only, optional, each reported. */
+	/* Trace-based routes.  Each has an overt-refuse kprobe (block_traces=1)
+	 * and a kretprobe that records and, under deceive=1, poisons.  Both are
+	 * optional and reported separately, like the export boundary. */
 	if (!register_kprobe(&tw_kp_ptrace))
 		tw_ptrace_armed = true;
 	else
-		pr_warn("tripwire: ptrace unprobeable -- ptrace reads are NOT recorded\n");
+		pr_warn("tripwire: ptrace unprobeable -- ptrace refuse is OFF\n");
+	if (!register_kretprobe(&tw_krp_ptrace))
+		tw_ptrace_ret_armed = true;
+	else
+		pr_warn("tripwire: ptrace return unprobeable -- ptrace PEEK is NOT poisoned\n");
 	if (!register_kprobe(&tw_kp_pvm_readv))
 		tw_pvm_armed = true;
 	else
-		pr_warn("tripwire: process_vm_readv unprobeable -- that route is NOT recorded\n");
+		pr_warn("tripwire: process_vm_readv unprobeable -- refuse is OFF\n");
+	if (!register_kretprobe(&tw_krp_pvm_readv))
+		tw_pvm_ret_armed = true;
+	else
+		pr_warn("tripwire: process_vm_readv return unprobeable -- that route is NOT poisoned\n");
 
 	/* Capability manifest (Task 2 ruling).  A concealed sensor that failed
 	 * to arm looks exactly like a clean host, so what P1 armed is printed
@@ -2306,9 +2447,10 @@ static int __init tw_init(void)
 	pr_info("tripwire: network export: kernel_sendmsg %s\n",
 		tw_ksend_armed ? "ARMED" : "NOT ARMED");
 	pr_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (%s)\n",
-		tw_ptrace_armed ? "armed" : "NOT ARMED",
-		tw_pvm_armed ? "armed" : "NOT ARMED",
-		block_traces ? "DENIED" : "detect only");
+		tw_ptrace_ret_armed ? "armed" : "NOT ARMED",
+		tw_pvm_ret_armed ? "armed" : "NOT ARMED",
+		block_traces ? "DENIED"
+			     : (deceive ? "poisoned" : "detect only"));
 	pr_info("tripwire: read family: read pread64%s%s%s\n",
 		tw_readv_armed ? " readv" : "",
 		tw_preadv_armed ? " preadv" : "",
@@ -2341,8 +2483,12 @@ static void __exit tw_exit(void)
 		unregister_kretprobe(&tw_krp_copy);
 	if (tw_kwrite_armed)
 		unregister_kprobe(&tw_kp_kernel_write);
+	if (tw_pvm_ret_armed)
+		unregister_kretprobe(&tw_krp_pvm_readv);
 	if (tw_pvm_armed)
 		unregister_kprobe(&tw_kp_pvm_readv);
+	if (tw_ptrace_ret_armed)
+		unregister_kretprobe(&tw_krp_ptrace);
 	if (tw_ptrace_armed)
 		unregister_kprobe(&tw_kp_ptrace);
 	if (tw_copyrange_armed)
