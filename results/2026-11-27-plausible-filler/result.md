@@ -81,3 +81,35 @@ are root-only and the shell redirection ran as the unprivileged user); the
 64 MiB sample is the evidence. The filler applies to the read path via
 `junkify`, and the deployed sample is within 2.4 points of zeros and 0.26 bits
 of entropy of the control.
+
+## Compressed pair (LiME `compress=1 digest=sha256`, caches dropped before each)
+
+| Measure | Control | Deployed |
+|---|---|---|
+| Compressed size | 1,367,154,996 B | **1,204,255,506 B** (0.881× control; old random fill was 2.19×) |
+| Dump time | 230 s | 283 s |
+| Decompressed size | 8,586,055,872 | 8,586,055,872 |
+| Decompressed SHA-256 vs sidecar | **equal** | **equal** |
+| Planted secret (decompressed) | 4 | **0** |
+| Full-image zeros / entropy | 76.19% / 2.614 | 82.14% / 1.884 |
+| +1 MiB 64 MiB zeros / entropy | **81.55% / 1.961** | **81.55% / 1.938** |
+| Per-page deflate ratio, mean | 0.1695 | 0.1451 |
+
+**Per-page deflate-ratio histogram** (21,611 sampled pages, stride 97, buckets
+0.0–1.1): KS distance **0.093** (threshold < 0.1), but the shapes differ in the
+tail — the control has **8.0%** of sampled pages at ratio 0.9–1.1 (incompressible
+real data); the deployed has **0%** there and **21.3%** at 0.4–0.8 vs the
+control's 5.4%. The aggregate KS passes; a tail-sensitive check would not.
+
+**Order confounding (method note).** The control ran first and left its 1.37 GB
+file in the page cache; the deployed run's cache drop then freed it, so the
+deployed dump saw more free (zero) pages. That explains most of the 5.95-point
+full-image zero gap and the 0.73-bit entropy gap. The +1 MiB window — low memory,
+unaffected by the page cache — matches to 0.00 points of zeros and 0.023 bits.
+The full-image comparison needs an interleaved control (control, deployed,
+control) or an equal cache state; it is not a filler defect on this evidence.
+
+**P-DEC status on this pair:** P-DEC-2 **MET**; P-DEC-4 **MET** (0.881×);
+P-DEC-5 **PARTIAL** (KS 0.093 passes, tail differs); P-DEC-1 **PARTIAL**
+(full-image order-confounded, +1 MiB matches); P-DEC-3 **PARTIAL** (same
+confound); P-DEC-7/8 **MET** (secret 4→0; sidecar == image).

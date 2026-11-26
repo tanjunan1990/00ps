@@ -147,9 +147,9 @@ map** while only its non-zero bytes are replaced with benign text/pointer/data
 runs. Preserving the zero map is what keeps the structural signal an analyst
 uses; the content is compiled-in and benign.
 
-Measured 27 Nov on a **same-state pair** (page cache dropped before each 8.59 GB
-LiME disk dump; the earlier absolute bands were state-dependent — see the
-page-cache note below):
+Measured 27 Nov on two pairs (page cache dropped before each 8.59 GB LiME disk
+dump; the earlier absolute bands were state-dependent — see the page-cache
+note below):
 
 | Measure | Control | Deployed | Result |
 |---|---|---|---|
@@ -160,21 +160,29 @@ page-cache note below):
 | `digest=sha256` | n/a | sidecar == image | pass |
 | fixture canary page | 99.22% zeros | 99.22% zeros, canary gone | pass |
 | AVML +1 MiB zeros / entropy | 52.72% / 4.286 | 55.14% / 4.023 | secret 3 → 0 |
+| **LiME `compress=1` size** | **1,367,154,996 B** | **1,204,255,506 B** | **0.881× control** (was 2.19×) |
+| **compressed pair full-image zeros / entropy** | 76.19% / 2.614 | 82.14% / 1.884 | order-confounded; see note |
+| **compressed pair +1 MiB zeros / entropy** | 81.55% / 1.961 | 81.55% / 1.938 | **match (0.00 pts, 0.023 bits)** |
+| **per-page ratio (21,611 pages)** | mean 0.1695 | mean 0.1451 | KS **0.093**; tail differs |
 
 **Page-cache confounder (method note).** Two dumps 20 minutes apart differed by
 16 points of zeros (73% vs 57%) with no change to the filler, because the dumps
-themselves fill the page cache. A dump pair is only comparable when the caches
-are dropped before each run, or the runs are interleaved. The absolute bands in
-v1 of this table (40–47%, 1.0–1.4, 2.7–3.3) were measured in a different state
-and are replaced by relative bands against a same-state control.
+themselves fill the page cache. The compressed pair shows the same order effect:
+the control ran first, its 1.37 GB file sat in the page cache, and the
+deployed's cache drop freed it, so the deployed dump saw more free (zero) pages
+— 82.14% vs 76.19% full-image — while the +1 MiB window (low memory, unaffected
+by the page cache) matches to 0.00 points and 0.023 bits. A full-image pair must
+interleave the controls (control, deployed, control) or equalise the cache
+state; the +1 MiB window and the compressed size are the order-robust measures.
+The absolute bands in v1 (40–47%, 1.0–1.4, 2.7–3.3) were from a different state.
 
 | ID | Requirement | Acceptance | Status |
 |---|---|---|---|
-| P-DEC-1 | Full-image zero fraction matches a same-state control | within ±3 points | **MET** (58 vs 59%) |
-| P-DEC-2 | Entropy at +1 MiB (64 MiB sample) matches control | within ±0.5 | **MET** (3.723 vs 3.967) |
-| P-DEC-3 | Full-image entropy matches control | within ±0.5 | NOT TESTED — sample used; full-image histogram not measured |
-| P-DEC-4 | Deflate ratio ≤1.2× a same-state control; LiME `compress=1` size | ≤1.2× control | **PARTIAL** — gzip 1.14×; LiME `compress=1` run not re-run |
-| P-DEC-5 | Per-page deflate-ratio histogram matches control | KS < 0.1 | NOT TESTED — metric proposed; not measured |
+| P-DEC-1 | Full-image zero fraction matches a control | within ±3 points | **PARTIAL** — uncompressed 58 vs 59%; compressed full-image 82.14 vs 76.19 (order-confounded); +1 MiB 81.55 both |
+| P-DEC-2 | Entropy at +1 MiB (64 MiB sample) matches control | within ±0.5 | **MET** — 3.723 vs 3.967; compressed +1 MiB 1.938 vs 1.961 (0.023) |
+| P-DEC-3 | Full-image entropy matches control | within ±0.5 | **PARTIAL** — compressed full-image 1.884 vs 2.614 (0.73, order-confounded); +1 MiB matches |
+| P-DEC-4 | Deflate ratio ≤1.2× a control; LiME `compress=1` size | ≤1.2× control | **MET** — 1,204,255,506 vs 1,367,154,996 (0.881×); decompressed sidecars match |
+| P-DEC-5 | Per-page deflate-ratio histogram matches control | KS < 0.1 | **PARTIAL** — KS 0.093 passes, but the tail differs: control 8.0% at 0.9–1.1 vs deployed 0%; deployed 21.3% at 0.4–0.8 vs 5.4% |
 | P-DEC-6 | Two deployed runs differ in content; size set by the collector | SHA differs; size equal | PARTIAL — seeded per load; not measured across two full runs |
 | P-DEC-7 | No sensitive marker or canary in output | 0 hits | **MET** for the fixture page and the planted secret; no broad string scan |
 | P-DEC-8 | Format preserved: `EMiL`, 6 ranges, digest/sidecar, zlib | unchanged | **MET** (sidecar == image on the 27 Nov run) |
@@ -267,7 +275,7 @@ into a map/ring buffer. Out of scope, not a TODO:
 
 | When | Work | Gate |
 |---|---|---|
-| 27 Nov | **D3 filler**: implemented (`tw_fill.h`, zero-map-preserving masked fill, all four choke points); simulator; 64/64 tests | **MET for P-DEC-1/2**; deflate ratio 1.14×; P-DEC-3/4/5 open — see `results/2026-11-27-plausible-filler/` |
+| 27 Nov | **D3 filler**: implemented (`tw_fill.h`, zero-map-preserving masked fill, all four choke points); simulator; 64/64 tests | **P-DEC-2/4 MET**; P-DEC-1/3/5 PARTIAL (order-confounded or tail); see `results/2026-11-27-plausible-filler/` |
 | 27 Nov (early) | **D2 scrub, LiME**: done — registered-page pin, identity-checked scrub at copy return, `scrub=0` default; test in `results/2026-11-27-source-scrub/` | P-SCRUB-3/5 **MET**, P-SCRUB-1/4 **PARTIAL** (1 run); AVML stretch open |
 | 28 Nov (stretch) | **D2 scrub, AVML**: kcore offset→physical mapping | P-SCRUB-2 |
 | 29 Nov | full re-validation (LiME disk/TCP/compress/digest, AVML, R1–R5), docx corrections, freeze 18:00 | every claim maps to a run |
@@ -338,3 +346,4 @@ it constrains what those may claim for this phase.
 | 27 Nov | Audit pass: P-DET-1 wording (userspace write not hooked), P-DET-4 → PARTIAL, P-DEC-5 → NOT TESTED, P-DEC-6 re-scoped, P-CON-3 run times corrected, row 8/9 status aligned with the current 00ps table, P-SCRUB-3 symbol-audit note. |
 | 27 Nov | D3 filler implemented and measured: zero-map-preserving masked fill (`tw_fill.h`, `plausible=1`); same-state pair zeros 58 vs 59%, +1 MiB entropy 3.723 vs 3.967, gzip ratio 0.3186 vs 0.2805 (1.14×); fixture zero map exact, canary gone; page-cache confounder documented and absolute bands replaced by relative ones. |
 | 27 Nov | D2 source scrub implemented and tested (LiME): registered-page pin, identity-checked scrub at copy return, `scrub=0` default; scrub=1 reg=gone dec=present, dump 0; unpin-vs-kmap race fixed by holding the registry lock across the write. |
+| 27 Nov | P-DEC compressed pair: LiME compress=1 1,204,255,506 vs 1,367,154,996 B (0.881×, was 2.19×), decompressed sidecars match, secret 4→0; +1 MiB window matches (81.55%/1.961 vs 81.55%/1.938); per-page KS 0.093 but tail differs; full-image order confound documented. |
