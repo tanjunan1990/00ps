@@ -1,0 +1,5 @@
+name=cat_kcore
+rc=0
+secs=0
+cap_kb=131072
+cmd=head -c 67108864 /proc/kcore > '/home/chomkleoo/live-sweep/control/cat_kcore.bin'

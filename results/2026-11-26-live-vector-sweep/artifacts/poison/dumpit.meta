@@ -1,0 +1,5 @@
+name=dumpit
+rc=153
+secs=4
+cap_kb=524288
+cmd=/home/chomkleoo/dumpit-linux/target/release/dumpitforlinux -r '/home/chomkleoo/live-sweep/poison/dumpit.core'

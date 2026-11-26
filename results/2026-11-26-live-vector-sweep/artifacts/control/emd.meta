@@ -1,0 +1,5 @@
+name=emd
+rc=153
+secs=2
+cap_kb=524288
+cmd=/home/chomkleoo/emd/target/release/emd -o '/home/chomkleoo/live-sweep/control/emd.lime'

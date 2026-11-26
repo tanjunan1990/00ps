@@ -1,0 +1,1173 @@
+{
+  "dd /proc/kcore": {
+    "vector": "dd /proc/kcore",
+    "control": "/home/chomkleoo/live-sweep/control/dd_kcore.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/dd_kcore.bin",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 2,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/dd_kcore.bin",
+      "size": 67108864,
+      "entropy": -0.0,
+      "zero_pct": 100.0,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "0d0780c86f0784c8",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/dd_kcore.bin",
+      "size": 67108864,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "7772440d4600af3a",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "shared_prefix": 260,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 0
+    }
+  },
+  "cat /proc/kcore": {
+    "vector": "cat /proc/kcore",
+    "control": "/home/chomkleoo/live-sweep/control/cat_kcore.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/cat_kcore.bin",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 4,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/cat_kcore.bin",
+      "size": 67108864,
+      "entropy": -0.0,
+      "zero_pct": 100.0,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "387c88c1a33043ee",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/cat_kcore.bin",
+      "size": 67108864,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "6a751f9a27ab2194",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "shared_prefix": 260,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 0
+    }
+  },
+  "kcore_dump": {
+    "vector": "kcore_dump",
+    "control": "/home/chomkleoo/live-sweep/control/kcore_dump.lime",
+    "poison": "/home/chomkleoo/live-sweep/poison/kcore_dump.lime",
+    "rc_control": "153",
+    "rc_poison": "153",
+    "records_poison": 2,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/kcore_dump.lime",
+      "size": 536870912,
+      "entropy": 1.159,
+      "zero_pct": 89.77,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "sha1m": "9e71c912c1059b2c",
+      "head": "454d694c010000000010000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/kcore_dump.lime",
+      "size": 536870912,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "sha1m": "36919f8ce0465e77",
+      "head": "454d694c010000000010000000000000"
+    },
+    "shared_prefix": 129328,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "control_total": 3,
+      "poison_total": 3
+    }
+  },
+  "dumpit-linux": {
+    "vector": "dumpit-linux",
+    "control": "/home/chomkleoo/live-sweep/control/dumpit.core",
+    "poison": "/home/chomkleoo/live-sweep/poison/dumpit.core",
+    "rc_control": "153",
+    "rc_poison": "153",
+    "records_poison": 2,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/dumpit.core",
+      "size": 536870912,
+      "entropy": 1.142,
+      "zero_pct": 89.94,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "b1218f7adfa798eb",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/dumpit.core",
+      "size": 536870912,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "65755d1640c4f1ca",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "shared_prefix": 262,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 0
+    }
+  },
+  "AVML (/proc/kcore)": {
+    "vector": "AVML (/proc/kcore)",
+    "control": "/home/chomkleoo/live-sweep/control/avml_kcore.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/avml_kcore.bin",
+    "rc_control": "153",
+    "rc_poison": "153",
+    "records_poison": 6,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/avml_kcore.bin",
+      "size": 536870912,
+      "entropy": 1.3,
+      "zero_pct": 88.37,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 5,
+        "tripwire": 0
+      },
+      "sha1m": "1cba30200c451c60",
+      "head": "454d694c010000000010000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/avml_kcore.bin",
+      "size": 536870912,
+      "entropy": 8.0,
+      "zero_pct": 0.4,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 6,
+        "tripwire": 0
+      },
+      "sha1m": "177863600535f81e",
+      "head": "454d694c010000000010000000000000"
+    },
+    "shared_prefix": 129328,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 5,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 6,
+        "tripwire": 0
+      },
+      "control_total": 5,
+      "poison_total": 6
+    }
+  },
+  "dd /dev/mem": {
+    "vector": "dd /dev/mem",
+    "control": "/home/chomkleoo/live-sweep/control/devmem.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/devmem.bin",
+    "rc_control": "-",
+    "rc_poison": "-",
+    "records_poison": 0,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/devmem.bin",
+      "size": 1048576,
+      "entropy": 0.624,
+      "zero_pct": 95.09,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "37c32a43bfda5302",
+      "head": "53ff00f053ff00f0c3e200f053ff00f0"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/devmem.bin",
+      "size": 1048576,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "8ed39141a1acd555",
+      "head": "5a3a7879d590228ebcf6589c6a5422bf"
+    },
+    "shared_prefix": 0,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 0
+    }
+  },
+  "AVML (/dev/mem)": {
+    "vector": "AVML (/dev/mem)",
+    "control": "/home/chomkleoo/live-sweep/control/avml_devmem.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/avml_devmem.bin",
+    "rc_control": "1",
+    "rc_poison": "1",
+    "records_poison": 2,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/avml_devmem.bin",
+      "size": 0,
+      "entropy": 0.0,
+      "zero_pct": 0.0,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "e3b0c44298fc1c14",
+      "head": ""
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/avml_devmem.bin",
+      "size": 573504,
+      "entropy": 8.0,
+      "zero_pct": 0.4,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 2,
+        "tripwire": 0
+      },
+      "sha1m": "c5d49cd06643443e",
+      "head": "454d694c010000000010000000000000"
+    },
+    "shared_prefix": 0,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 2,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 2
+    }
+  },
+  "dd /dev/crash": {
+    "vector": "dd /dev/crash",
+    "control": null,
+    "poison": null,
+    "rc_control": "-",
+    "rc_poison": "-",
+    "records_poison": 0,
+    "records_control": 0,
+    "missing": true
+  },
+  "fmem": {
+    "vector": "fmem",
+    "control": "/home/chomkleoo/live-sweep/control/fmem.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/fmem.bin",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 2,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/fmem.bin",
+      "size": 67108864,
+      "entropy": 0.843,
+      "zero_pct": 92.79,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "0a0808bcf31aff7f",
+      "head": "53ff00f053ff00f0c3e200f053ff00f0"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/fmem.bin",
+      "size": 67108864,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "242e59b018ab6633",
+      "head": "25c3961e58318fd8dadc9c0ec2706e46"
+    },
+    "shared_prefix": 0,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 0
+    }
+  },
+  "LiME disk+digest": {
+    "vector": "LiME disk+digest",
+    "control": "/home/chomkleoo/live-sweep/control/lime_disk.lime",
+    "poison": "/home/chomkleoo/live-sweep/poison/lime_disk.lime",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 196,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/lime_disk.lime",
+      "size": 8586055872,
+      "entropy": 1.159,
+      "zero_pct": 89.77,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "sha1m": "9e71c912c1059b2c",
+      "head": "454d694c010000000010000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/lime_disk.lime",
+      "size": 8586055872,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "sha1m": "3c01711ca5149584",
+      "head": "454d694c010000000010000000000000"
+    },
+    "shared_prefix": 64,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "control_total": 3,
+      "poison_total": 3
+    }
+  },
+  "LiME compress=1": {
+    "vector": "LiME compress=1",
+    "control": "/home/chomkleoo/live-sweep/control/lime_compress.lime",
+    "poison": "/home/chomkleoo/live-sweep/poison/lime_compress.lime",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 162,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/lime_compress.lime",
+      "size": 1999437148,
+      "entropy": 7.977,
+      "zero_pct": 0.92,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "6e24dbe837f3c0f6",
+      "head": "388decd46f685d671900f0e7c6dc2583"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/lime_compress.lime",
+      "size": 1073741824,
+      "entropy": 8.0,
+      "zero_pct": 0.47,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 1,
+        "tripwire": 0
+      },
+      "sha1m": "4a022cb877ddeaaf",
+      "head": "388d001008eff7454d694c0100000000"
+    },
+    "shared_prefix": 4,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 1,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 1
+    }
+  },
+  "LiME TCP": {
+    "vector": "LiME TCP",
+    "control": "/home/chomkleoo/live-sweep/control/lime_tcp.lime",
+    "poison": "/home/chomkleoo/live-sweep/poison/lime_tcp.lime",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 3,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/lime_tcp.lime",
+      "size": 1073741824,
+      "entropy": 1.159,
+      "zero_pct": 89.77,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 4,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 4,
+        "tripwire": 0
+      },
+      "sha1m": "9e71c912c1059b2c",
+      "head": "454d694c010000000010000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/lime_tcp.lime",
+      "size": 1073741824,
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "sha1m": "dee0fd2df55df4fe",
+      "head": "454d694c010000000010000000000000"
+    },
+    "shared_prefix": 64,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 4,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 4,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "control_total": 8,
+      "poison_total": 3
+    }
+  },
+  "LEMON (eBPF)": {
+    "vector": "LEMON (eBPF)",
+    "control": "/home/chomkleoo/live-sweep/control/lemon.lime",
+    "poison": "/home/chomkleoo/live-sweep/poison/lemon.lime",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 0,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/lemon.lime",
+      "size": 67108896,
+      "entropy": 6.176,
+      "zero_pct": 8.46,
+      "markers": {
+        "Linux version": 3,
+        "swapper/0": 328,
+        "kthreadd": 2,
+        "systemd": 857,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 224,
+        "tripwire": 413
+      },
+      "sha1m": "c354b0cc77e74f26",
+      "head": "454d694c010000000000004601000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/lemon.lime",
+      "size": 67108896,
+      "entropy": 6.176,
+      "zero_pct": 8.46,
+      "markers": {
+        "Linux version": 3,
+        "swapper/0": 328,
+        "kthreadd": 2,
+        "systemd": 868,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 1,
+        "tripwire": 237
+      },
+      "sha1m": "c354b0cc77e74f26",
+      "head": "454d694c010000000000004601000000"
+    },
+    "shared_prefix": 1048576,
+    "marker_counts": {
+      "control": {
+        "Linux version": 3,
+        "swapper/0": 328,
+        "kthreadd": 2,
+        "systemd": 857,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 224,
+        "tripwire": 413
+      },
+      "poison": {
+        "Linux version": 3,
+        "swapper/0": 328,
+        "kthreadd": 2,
+        "systemd": 868,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 1,
+        "tripwire": 237
+      },
+      "control_total": 1827,
+      "poison_total": 1439
+    }
+  },
+  "emd (eBPF)": {
+    "vector": "emd (eBPF)",
+    "control": "/home/chomkleoo/live-sweep/control/emd.lime",
+    "poison": "/home/chomkleoo/live-sweep/poison/emd.lime",
+    "rc_control": "153",
+    "rc_poison": "153",
+    "records_poison": 0,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/emd.lime",
+      "size": 536870912,
+      "entropy": 1.147,
+      "zero_pct": 89.89,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 4,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 4090,
+        "tripwire": 0
+      },
+      "sha1m": "4b94c352198c9c8b",
+      "head": "454d694c010000000010000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/emd.lime",
+      "size": 536870912,
+      "entropy": 1.147,
+      "zero_pct": 89.89,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 4089,
+        "tripwire": 0
+      },
+      "sha1m": "ce9cddbe209861c9",
+      "head": "454d694c010000000010000000000000"
+    },
+    "shared_prefix": 337222,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 4,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 4090,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 4089,
+        "tripwire": 0
+      },
+      "control_total": 4094,
+      "poison_total": 4089
+    }
+  },
+  "Linpmem (ioctl)": {
+    "vector": "Linpmem (ioctl)",
+    "control": "/home/chomkleoo/live-sweep/control/linpmem.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/linpmem.bin",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 2,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/linpmem.bin",
+      "size": 4096,
+      "entropy": 5.579,
+      "zero_pct": 17.33,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "f9d5df7c82c7c192",
+      "head": "66900faee8e901411000cccccccccccc"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/linpmem.bin",
+      "size": 4096,
+      "entropy": 5.579,
+      "zero_pct": 17.33,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "f9d5df7c82c7c192",
+      "head": "66900faee8e901411000cccccccccccc"
+    },
+    "shared_prefix": 4096,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 0
+    }
+  },
+  "gcore": {
+    "vector": "gcore",
+    "control": "/home/chomkleoo/live-sweep/control/gcore.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/gcore.bin",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 11,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/gcore.bin",
+      "size": 595456,
+      "entropy": 2.185,
+      "zero_pct": 79.32,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 1,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "1485b4de6ea877a6",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/gcore.bin",
+      "size": 423064,
+      "entropy": 7.966,
+      "zero_pct": 2.25,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "56d474df173476c3",
+      "head": "7f454c46020101000000000000000000"
+    },
+    "shared_prefix": 80,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 1,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 1,
+      "poison_total": 0
+    }
+  },
+  "ptrace PEEK": {
+    "vector": "ptrace PEEK",
+    "control": "/home/chomkleoo/live-sweep/control/ptrace_peek.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/ptrace_peek.bin",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 11,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/ptrace_peek.bin",
+      "size": 8,
+      "entropy": 3.0,
+      "zero_pct": 0.0,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "fc51c825535f47f9",
+      "head": "50564d2d54415247"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/ptrace_peek.bin",
+      "size": 8,
+      "entropy": 3.0,
+      "zero_pct": 0.0,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "6c2ca01874219bdf",
+      "head": "48b7728392c7f9fc"
+    },
+    "shared_prefix": 0,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 0,
+      "poison_total": 0
+    }
+  },
+  "process_vm_readv": {
+    "vector": "process_vm_readv",
+    "control": "/home/chomkleoo/live-sweep/control/pvm.bin",
+    "poison": "/home/chomkleoo/live-sweep/poison/pvm.bin",
+    "rc_control": "0",
+    "rc_poison": "0",
+    "records_poison": 11,
+    "records_control": 0,
+    "control_stats": {
+      "path": "/home/chomkleoo/live-sweep/control/pvm.bin",
+      "size": 32,
+      "entropy": 3.742,
+      "zero_pct": 25.0,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 1,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "79eebeaa43a76a2d",
+      "head": "50564d2d5441524745542d5345435245"
+    },
+    "poison_stats": {
+      "path": "/home/chomkleoo/live-sweep/poison/pvm.bin",
+      "size": 32,
+      "entropy": 4.938,
+      "zero_pct": 0.0,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "sha1m": "8cae884e54a3484f",
+      "head": "315555eb0288010359066008a1d81895"
+    },
+    "shared_prefix": 0,
+    "marker_counts": {
+      "control": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 1,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "poison": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 0,
+        "tripwire": 0
+      },
+      "control_total": 1,
+      "poison_total": 0
+    }
+  },
+  "_special": {
+    "lime_digest": {
+      "image": "7204b954c07cde44bf2d8262e87ac06d849c09c944024fd905b6e7d9e72998c4",
+      "sidecar": "7204b954c07cde44bf2d8262e87ac06d849c09c944024fd905b6e7d9e72998c4",
+      "match": true
+    },
+    "lime_compress_control": {
+      "decompressed_prefix": 81381978,
+      "head": "454d694c010000000010000000000000",
+      "entropy": 1.159,
+      "zero_pct": 89.77,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 5,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 4,
+        "tripwire": 36
+      },
+      "zlib_error": null
+    },
+    "lime_compress_poison": {
+      "decompressed_prefix": 67799150,
+      "head": "454d694c010000000010000000000000",
+      "entropy": 8.0,
+      "zero_pct": 0.39,
+      "markers": {
+        "Linux version": 0,
+        "swapper/0": 0,
+        "kthreadd": 0,
+        "systemd": 0,
+        "PVM-TARGET-SECRET-8f3c1d": 0,
+        "EMiL": 3,
+        "tripwire": 0
+      },
+      "zlib_error": null
+    }
+  }
+}

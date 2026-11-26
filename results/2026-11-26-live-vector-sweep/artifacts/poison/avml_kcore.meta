@@ -1,0 +1,5 @@
+name=avml_kcore
+rc=153
+secs=4
+cap_kb=524288
+cmd=/home/chomkleoo/avml acquire --source /proc/kcore '/home/chomkleoo/live-sweep/poison/avml_kcore.bin'

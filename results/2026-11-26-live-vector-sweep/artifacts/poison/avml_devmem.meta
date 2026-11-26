@@ -1,0 +1,5 @@
+name=avml_devmem
+rc=1
+secs=0
+cap_kb=4096
+cmd=/home/chomkleoo/avml acquire --source /dev/mem '/home/chomkleoo/live-sweep/poison/avml_devmem.bin'

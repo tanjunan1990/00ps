@@ -1,0 +1,3 @@
+name=gcore
+rc=0
+cmd=gcore -o out 1759

@@ -1,0 +1,5 @@
+name=dd_kcore
+rc=0
+secs=0
+cap_kb=131072
+cmd=dd if=/proc/kcore of='/home/chomkleoo/live-sweep/poison/dd_kcore.bin' bs=1M count=64 status=none

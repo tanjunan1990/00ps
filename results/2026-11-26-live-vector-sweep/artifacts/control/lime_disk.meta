@@ -1,0 +1,5 @@
+name=lime_disk
+rc=0
+secs=58
+cap_kb=unlimited
+cmd=insmod '/home/chomkleoo/LiME/src/lime-7.0.0-1014-gcp.ko' path='/home/chomkleoo/live-sweep/control/lime_disk.lime' format=lime digest=sha256; rc=$?; rmmod lime 2>/dev/null; exit $rc

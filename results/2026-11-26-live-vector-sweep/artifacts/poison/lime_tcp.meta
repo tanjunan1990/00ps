@@ -1,0 +1,5 @@
+name=lime_tcp
+rc=0
+secs=10
+cap_kb=tcp
+cmd=insmod path=tcp:4444; nc | head -c 1GiB

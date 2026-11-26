@@ -1,0 +1,5 @@
+name=kcore_dump
+rc=153
+secs=3
+cap_kb=524288
+cmd=/home/chomkleoo/kcore_dump/kcore_dump '/home/chomkleoo/live-sweep/control/kcore_dump.lime'

@@ -1,0 +1,17 @@
+== /dev/crash ==
+ls: cannot access '/dev/crash': No such file or directory
+== crash driver ==
+/lib/modules/7.0.0-1014-gcp/kernel/drivers/platform/x86/intel/pmt/pmt_crashlog.ko.zst
+== kexec ==
+0
+== cmdline ==
+BOOT_IMAGE=/vmlinuz-7.0.0-1014-gcp root=PARTUUID=683e8fec-1396-4653-adba-ee907ff2df83 ro console=ttyS0,115200 panic=-1
+== vmcore ==
+ls: cannot access '/proc/vmcore': No such file or directory
+== swap ==
+Filename				Type		Size		Used		Priority
+== power states ==
+freeze mem disk
+== STRICT_DEVMEM ==
+CONFIG_STRICT_DEVMEM=y
+# CONFIG_IO_STRICT_DEVMEM is not set

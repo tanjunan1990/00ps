@@ -1,0 +1,5 @@
+name=linpmem
+rc=0
+secs=0
+cap_kb=16384
+cmd=insmod '/home/chomkleoo/Linpmem/linpmem.ko' && mknod /dev/linpmem c 42 0 2>/dev/null; chmod 666 /dev/linpmem; '/home/chomkleoo/linpmem-cli/target/release/pmem' -a 0x0000000146000000 -s 4096 -m buffer > '/home/chomkleoo/live-sweep/poison/linpmem.bin'

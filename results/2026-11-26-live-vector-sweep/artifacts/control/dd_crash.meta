@@ -1,0 +1,5 @@
+name=dd_crash
+rc=1
+secs=0
+cap_kb=4096
+cmd=if [ -e /dev/crash ]; then dd if=/dev/crash of='/home/chomkleoo/live-sweep/control/crash.bin' bs=1M count=1 status=none; else modprobe crash 2>&1; test -e /dev/crash; fi

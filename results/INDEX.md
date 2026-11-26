@@ -10,7 +10,7 @@ to deception routes; for detect-only routes it is `—`.
 |---|---|---|---|---|---|---|---|
 | P-LIME-DISK | LiME (disk, `format=lime`) | module → `kernel_write` | 3 | 3 | 3 | — | 3/3 contained after the pre-arm; controls 3-5 copies; see `2026-11-16-prearm/` |
 | P-LIME-TCP | LiME (network, `format=tcp`) | module → `kernel_sendmsg` | 1 | 1 | 1 | — | control 5 secret matches, entropy 1.90; deployed 0, entropy 8.00, identical size, `EMiL` header intact; see `2026-11-17-lime-tcp/` |
-| P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | 1 | 1 | 1 | — | copy-time rewrite; 8.59 GB decompressed cleanly, SHA-256 matches sidecar, 0 export rewrites; see `2026-11-18-lime-compress/` |
+| P-LIME-COMPRESS | LiME (`compress=1`) | module → `kernel_write` | 1 | 1 | 1 | — | 2026-11-18: full run completed, SHA-256 matched sidecar. **2026-11-26: full run wedges at ~8.0 GB; a 1 GiB capped prefix is still fully poisoned**; see `2026-11-26-live-vector-sweep/` |
 | P-AVML | AVML | `/proc/kcore` | 1 | open record | 1 | — | pass-through control found 5 copies; see `2026-11-15-avml/` |
 | P-ROW1 | AVML, `dd`, `gcore` | `/proc/kcore`, `/dev/mem`, `/proc/<pid>/mem` | 1 | 1 | 1 | — | control: AVML 13 secret copies, gcore 1; deployed: 0 in both, headers intact (`EMiL`, ELF); see `2026-11-17-row1-validation/` |
 | P-BIND | `bypass_probe` (fork case) | inherited fd → `read`/`mmap` | 1 | 1 | 1 | — | child reads junk, child `mmap` refused; pass-through control flips the two read checks; see `2026-11-17-file-binding/` |
@@ -24,6 +24,10 @@ to deception routes; for detect-only routes it is `—`.
 | P-GCORE | `gcore` | `/proc/<pid>/task/<tid>/mem` + `pread64` | 2 | 1 | 1 | — | contained only after the task alias; see `2026-11-16-gcore/` |
 | P-PTRACE | `ptrace_peek` | `ptrace` PEEKDATA | 1 | 1 | 1 | — | poisoned return word under `deceive=1`; see `2026-11-25-trace-poison/` |
 | P-PVM-READV | custom | `process_vm_readv` | 1 | 1 | 1 | — | poisoned under `deceive=1`; see `2026-11-25-trace-poison/` |
+| P-LIVE-SWEEP | AVML, dumpit, kcore_dump, dd, fmem, LiME, gcore, ptrace, PVM | all covered routes | 1 | 1 | 1 | — | 2026-11-26 live sweep of every table row; 14 contained, 3 gaps, 2 host-blocked, 1 not exercised; see `2026-11-26-live-vector-sweep/` |
+| P-EBPF-LEMON | LEMON | eBPF `bpf_probe_read_kernel` → userland | 1 | 0 | 0 | — | **GAP**: control and poison identical (entropy 6.176, 1 MiB shared prefix, 0 records) |
+| P-EBPF-EMD | emd | eBPF → userland | 1 | 0 | 0 | — | **GAP**: identical entropy 1.147, 337 KB shared prefix, 0 records |
+| P-LINPMEM | Linpmem + `pmem` | `unlocked_ioctl` → userland | 1 | module load only | 0 | — | **GAP**: control and poison reads byte-identical; no `read()` to hook |
 | P-FIXTURE-CANARY | fixture `mode=0` | `__kernel_write` | | | | | |
 | P-SWEEP | custom | `/proc/<pid>/*` | | | | | detect-only |
 | C-LIME-DISK | LiME, sensor unloaded | module → `kernel_write` | 1 | — | 0 | — | control: 14 copies present, so the test is valid |

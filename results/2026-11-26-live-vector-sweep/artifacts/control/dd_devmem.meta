@@ -1,0 +1,5 @@
+name=dd_devmem
+rc=0
+secs=0
+cap_kb=4096
+cmd=dd if=/dev/mem of='/home/chomkleoo/live-sweep/control/devmem.bin' bs=1M count=1 status=none

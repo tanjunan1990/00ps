@@ -1,0 +1,5 @@
+name=lemon
+rc=0
+secs=2
+cap_kb=131072
+cmd=/home/chomkleoo/lemon/lemon.core.x86_64 -d '/home/chomkleoo/live-sweep/poison/lemon.lime' -r 0x0000000146000000:0x4000000

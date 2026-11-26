@@ -1,0 +1,5 @@
+name=fmem
+rc=0
+secs=1
+cap_kb=131072
+cmd=dd if=/dev/fmem of='/home/chomkleoo/live-sweep/control/fmem.bin' bs=1M count=64 status=none

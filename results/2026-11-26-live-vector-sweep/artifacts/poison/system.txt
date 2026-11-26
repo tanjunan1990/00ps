@@ -1,0 +1,2 @@
+Linux df-proj.asia-southeast1-a.c.digital-forensics-513707.internal 7.0.0-1014-gcp #14-Ubuntu SMP PREEMPT Tue Sep 15 19:49:48 UTC 2026 x86_64 GNU/Linux
+KBASE=0x0000000146000000 LOUD=0

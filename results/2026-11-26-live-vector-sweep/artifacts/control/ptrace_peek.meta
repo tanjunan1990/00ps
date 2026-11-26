@@ -1,0 +1,3 @@
+name=ptrace_peek
+rc=0
+cmd=ptrace_peek 215909 0x63f0fc3a0010

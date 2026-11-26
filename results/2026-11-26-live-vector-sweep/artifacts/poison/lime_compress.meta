@@ -1,0 +1,5 @@
+name=lime_compress
+rc=0
+secs=80
+cap_kb=1048576
+cmd=insmod '/home/chomkleoo/LiME/src/lime-7.0.0-1014-gcp.ko' path='/home/chomkleoo/live-sweep/poison/lime_compress.lime' format=lime compress=1; rc=$?; rmmod lime 2>/dev/null; exit $rc
