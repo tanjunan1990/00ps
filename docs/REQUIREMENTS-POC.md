@@ -11,10 +11,11 @@ disagree **for this phase**, this file wins; conflicts are listed in §9.
 
 **How to use this file.** Read §2–§4 before writing code or a claim. A route is
 either in §3 (required, testable, claimable) or in §4 (declared out, with a
-reason) — there is no third category. When a run lands, update the status
-column and add the run directory under `results/`; do not edit the requirement
-to match a result. Update this file in the same commit as the code it scopes,
-and add a line to §11.
+reason). The "Optional" line below §4 names existing extras that carry no
+requirement and no claim. When a run lands, update the status column and add
+the run directory under `results/`; do not edit the requirement to match a
+result. Update this file in the same commit as the code it scopes, and add a
+line to §11.
 
 ---
 
@@ -45,7 +46,7 @@ RAM**. Neither LiME nor AVML uses `gcore` or `ptrace` — LiME is a kernel modul
 AVML reads `/proc/kcore`. They are different objects and different mechanisms.
 The existing code for them may stay, but it is **not a requirement, not tested,
 and not claimed**. The `ptrace PEEK` claim is withdrawn (it is unreliable: 50%
-of reads still return real bytes).
+of calls still return real bytes).
 
 ### D2 — Source scrub is **in scope**, sequenced after the filler
 
@@ -63,8 +64,9 @@ RAM**. This is phase 2, after the filler. It is split by route:
 
 The current filler is random noise: entropy 8.0 vs a real ~1.2–3.0, zeros 0.4%
 vs 40–90%, and a compressed dump 2.2× the real size. This is the project's own
-recorded FAIL (R-DEC-5/6/10). It is safe (it only changes the copy handed to the
-tool), measurable, and fits the time. It ships before the scrub.
+recorded FAIL (R-DEC-5 and R-DEC-10; R-DEC-6 is re-scoped in §5.3). It is safe
+(it only changes the copy handed to the tool), measurable, and fits the time. It
+ships before the scrub.
 
 **On "low entropy".** The target is not a single low number: a real dump is
 mostly zeros (very low entropy) plus used pages (moderate), so the global score
@@ -95,7 +97,7 @@ compressed size at the same time. The bands are in §5.3.
 | O2 | LEMON, emd (eBPF) | different observation point; see §6 |
 | O3 | Linpmem / `pmem` (ioctl) | different driver interface |
 | O4 | `/dev/crash` | device absent on this image |
-| O5 | `/dev/mem` full-RAM, fmem | `STRICT_DEVMEM` stops it; fmem is an enabler, not the tool |
+| O5 | `/dev/mem` beyond ~1 MiB | `STRICT_DEVMEM` stops it; no full-RAM run is possible here |
 | O6 | kdump | second kernel; sensor is not in the capture kernel |
 | O7 | hibernation / swap | offline artifact; no hooked live read |
 | O8 | DMA / hypervisor / cold boot | below the kernel's observation point |
@@ -117,10 +119,10 @@ single run · **FAIL** measured, criterion missed · **NOT TESTED** no run.
 
 | ID | Requirement | Acceptance | Status |
 |---|---|---|---|
-| P-DET-1 | Detect LiME (module load, `copy_mc_to_kernel`, `kernel_write`, `kernel_sendmsg`) and AVML (`/proc/kcore` open, read family, userspace write) | run each tool; a `tripwire:` record with route and `task=` | MET |
+| P-DET-1 | Detect LiME (module load, `copy_mc_to_kernel`, `kernel_write`, `kernel_sendmsg`) and AVML (`/proc/kcore` open and read family; the userspace write itself is not hooked) | run each tool; a `tripwire:` record with route and `task=` | MET |
 | P-DET-2 | Confirm by content, not volume: the per-load canary appears in the export | control dump contains the canary; deployed record `confirmed=1 content=present` | MET |
 | P-DET-3 | Attribute: owner, task, session, namespaces; unknown recorded as unknown | records inspected; no guessed fields | MET |
-| P-DET-4 | No confirmation on ordinary activity | negative set: zero `confirmed=1` | NOT TESTED — must run |
+| P-DET-4 | No confirmation on ordinary activity | negative set: zero `confirmed=1` | PARTIAL — C4/C7 pass; the N-* set is empty (matrix R-DET-5) |
 
 ### 5.2 Containment (control + deployed, secret absent)
 
@@ -128,7 +130,7 @@ single run · **FAIL** measured, criterion missed · **NOT TESTED** no run.
 |---|---|---|---|
 | P-CON-1 | LiME disk: secret absent; size equal; 6 ranges; `EMiL` intact; `digest=` sidecar == image SHA-256 | control/deployed pair, same secret, `loud=0` | MET (110 s; sidecar match) |
 | P-CON-2 | LiME TCP: secret absent; size equal; 6 ranges; header intact | control/deployed pair | MET |
-| P-CON-3 | LiME `compress=1`: secret absent; zlib valid; decompressed SHA-256 == sidecar | full run, no 1 GiB cap | MET (two full runs: 699 s, 8.59 GB, sidecar match). **Conflict:** the 26 Nov sweep records a wedge; re-test before the final claim |
+| P-CON-3 | LiME `compress=1`: secret absent; zlib valid; decompressed SHA-256 == sidecar | full run, no 1 GiB cap | MET (two full runs: ≈720 s and 699 s, 8.59 GB, sidecar match). **Conflict:** the 26 Nov sweep records a wedge; re-test before the final claim |
 | P-CON-4 | AVML: secret absent; `EMiL` valid; no host crash | control/deployed pair | MET |
 | P-CON-5 | Response must not require `block_modules=1`; default is `block_modules=0` | defaults; both tools load | MET |
 | P-CON-6 | Ordinary in-scope use is not disturbed | negative cases | PARTIAL |
@@ -141,12 +143,12 @@ format valid. An entropy-only result is **not** containment.
 
 | ID | Requirement | Acceptance band | Status |
 |---|---|---|---|
-| P-DEC-1 | Full-image zero fraction matches control | 40–47% | FAIL |
+| P-DEC-1 | Full-image zero fraction matches control | 40–47% (full image 43.2%; the 8 MiB low-memory sample is 89.8%) | FAIL |
 | P-DEC-2 | Entropy at +1 MiB after the header matches control | 1.0–1.4 | FAIL |
 | P-DEC-3 | Full-image entropy matches control | 2.7–3.3 | FAIL |
 | P-DEC-4 | `compress=1` output size matches control | 3.75–4.14 GB (ratio 0.44–0.48) | FAIL |
-| P-DEC-5 | Per-page deflate-ratio histogram matches control | KS < 0.1 | FAIL |
-| P-DEC-6 | Two runs differ in content, not in size/class mix | SHA differs; size equal; mix ±2% | FAIL |
+| P-DEC-5 | Per-page deflate-ratio histogram matches control | KS < 0.1 | NOT TESTED — metric proposed; the uniform-random filler is expected to fail once measured |
+| P-DEC-6 | Two runs differ in content; size is set by the collector and matches the control; class mix within ±2% | SHA differs; size equal; mix ±2% | PARTIAL — content differs; mix not measured. Matrix R-DEC-6's "identical size" basis is the collector's layout, not the filler; re-scope that row |
 | P-DEC-7 | No sensitive marker, canary, or suspicious string in output | 0 hits | PARTIAL |
 | P-DEC-8 | Format preserved: `EMiL`, 6 ranges, digest/sidecar, zlib | unchanged | MET |
 
@@ -164,7 +166,7 @@ format valid. An entropy-only result is **not** containment.
 |---|---|---|---|
 | P-SCRUB-1 | LiME: after a capture, the registered secret span is gone from the live page and from the dump | registered-page target re-read after `rmmod` shows 0 copies; dump 0; no oops; 20 repeats | NOT TESTED |
 | P-SCRUB-2 | AVML: same for the `/proc/kcore` route | same, using the kcore offset→physical mapping | NOT TESTED (stretch) |
-| P-SCRUB-3 | Identity gate: scrub only a page the module pinned at registration (`pin_user_pages(FOLL_WRITE)`), never a page found by content alone | a decoy page with identical bytes but not registered survives | NOT TESTED |
+| P-SCRUB-3 | Identity gate: scrub only a page the module pinned at registration (`pin_user_pages(FOLL_WRITE)`, GPL export — verify in the symbol audit), never a page found by content alone | a decoy page with identical bytes but not registered survives | NOT TESTED |
 | P-SCRUB-4 | Safety gates: `virt_addr_valid`, `!is_vmalloc_addr`, `pfn_valid`, `!PageReserved`, `!PageSlab`, `!PageHuge`, user-task actor, one record per page, `scrub=0` default | review + run | NOT TESTED |
 | P-SCRUB-5 | Scrub after the copy (so the canary still confirms); the current dump is cleaned by the existing destination rewrite | record order in dmesg | NOT TESTED |
 
@@ -245,17 +247,21 @@ it. The dump is still clean via P-CON-4.
 3. **Row 5** — "first 64 KiB byte-identical" is false since `a693edd`.
 4. **Row 7** — "64 KiB real prefix" is false after the source rewrite; "one run
    only" is stale.
-5. **Row 8** — the "full run wedges" status is not reproducible (2/2 full runs
-   complete); re-test or withdraw.
+5. **Row 8** — the table now says `GAP (open)`; two independent full runs
+   completed (≈720 s, 699 s, sidecar match), so the wedge is not reproducible as
+   written. Re-test on the final build and restore `CONTAINED` if it holds.
 6. **Rows 14, 18, 19** — LEMON/emd/Linpmem are **OUT**, not GAP.
 7. **"Sizes differ from control"** — false for LiME disk/TCP (identical
    8,586,055,872); true for AVML (+67 MB).
-8. **R-DEC-5/6/10** — stay **FAIL** until the filler is measured.
+8. **R-DEC-5 and R-DEC-10** — stay **FAIL** until the filler is measured.
+   R-DEC-6 is re-scoped in §5.3 (its "identical size" basis is the collector,
+   not the filler).
 9. **Row 9** — preloaded-collector ordering is **OUT** (00ps starts before any
    collector); the measured prefix/tail leak stays in the result file.
-10. **Rows 6/8 (`compress=1`)** — the 26 Nov sweep records a full-run wedge, but
-    two independent full runs completed (699 s, sidecar match). Re-test on the
-    final build and record whichever is reproducible; claim neither without a run.
+10. **Row 8 (`compress=1`)** — the 26 Nov sweep records a full-run wedge, but
+    two independent full runs completed (≈720 s and 699 s, sidecar match). Re-test
+    on the final build and record whichever is reproducible; claim neither
+    without a run.
 
 ---
 
@@ -268,7 +274,7 @@ it. The dump is still clean via P-CON-4.
 | 00ps rows 11–13 | gcore/ptrace/PVM CONTAINED | OUT (not required); PEEK not contained |
 | 00ps row 2 | CONTAINED | sequential-only; `lseek` bypass stated |
 | matrix R-COV-9 | OUT | agrees |
-| matrix R-DEC-5/6/10 | FAIL | agrees; §5.3 is the fix |
+| matrix R-DEC-5/6/10 | FAIL | R-DEC-5/10 agree; R-DEC-6 re-scoped in §5.3 |
 | `AGENTS.md` | every claim maps to a run | agrees |
 
 ---
@@ -288,3 +294,4 @@ it constrains what those may claim for this phase.
 |---|---|
 | 26 Nov | v1 draft: LiME + AVML scope, LEMON OUT, filler and scrub both deferred. |
 | 27 Nov | v2: decisions D1–D3 (gcore/`ptrace` OUT; scrub in scope, after the filler; filler first); preloaded-collector ordering OUT; `compress=1` completion conflict recorded for re-test. |
+| 27 Nov | Audit pass: P-DET-1 wording (userspace write not hooked), P-DET-4 → PARTIAL, P-DEC-5 → NOT TESTED, P-DEC-6 re-scoped, P-CON-3 run times corrected, row 8/9 status aligned with the current 00ps table, P-SCRUB-3 symbol-audit note. |
