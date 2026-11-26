@@ -115,3 +115,18 @@ and `environment.txt` in [`artifacts/`](artifacts/).
   were not run; the environment facts above are the evidence that they were
   not runnable here.
 - The tail anomaly in the ordering run is measured, not explained.
+
+## Scope decisions after the sweep (26 November 2026)
+
+These are decisions, not measurements; the table above stands as measured.
+
+- **Preloaded-collector ordering → OUT.** 00ps is packaged to start before any
+  collector. The ~20-24 MiB prefix leak and the real region from ~1.68 GB stay
+  recorded here but are outside the POC claim.
+- **`/dev/mem` and `/dev/crash` → deferred (out of POC scope).** The 1 MiB
+  byte-0 measurement and the missing crash device remain as measured.
+- **LiME `compress=1` → open gap.** The content is contained (valid zlib,
+  entropy 8.00); full-run completion is broken and is not claimed.
+- **POC target:** AVML (default `/proc/kcore`) and LiME disk/TCP including
+  `digest=`. eBPF (LEMON, emd) and ioctl (Linpmem) remain recorded as gaps
+  outside that target.
