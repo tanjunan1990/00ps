@@ -88,6 +88,9 @@
 #include <linux/minmax.h>
 #include <linux/kprobes.h>
 #include <linux/random.h>
+#include <linux/mm.h>
+#include <linux/highmem.h>
+#include <linux/kstrtox.h>
 
 #include "tw_policy.h"
 #include "tw_fill.h"
@@ -204,6 +207,143 @@ static u64 tw_fill_seed_next(void)
 	u64 n = (u64)atomic_inc_return(&tw_fill_seq);
 
 	return tw_fill_seed ^ (n * 0x9E3779B97F4A7C15ULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* §7.4 source scrub -- D2, default off                                */
+/*                                                                     */
+/* The registered-page form is the only defensible one: the process    */
+/* that owns the page writes "addr:len" to the scrub_register          */
+/* parameter, so the store runs in that process's context and          */
+/* pin_user_pages_fast() pins the page it actually owns.  The copy     */
+/* hook then scrubs only that struct page, matched by identity at      */
+/* copy time.  A content scan plus page-flag heuristics cannot prove   */
+/* a page is anon or alive; the pin does.                              */
+/*                                                                     */
+/* The scrub runs after the copy, so the canary scan that confirmed    */
+/* this actor still sees the real page; the current dump is cleaned by */
+/* the destination rewrite (tw_rewrite) as before, and the source page */
+/* is cleaned for every later acquisition.                             */
+/* ------------------------------------------------------------------ */
+
+static bool scrub;
+module_param(scrub, bool, 0644);
+MODULE_PARM_DESC(scrub,
+		 "1 = also scrub a registered source page at copy time (default 0)");
+
+struct tw_scrub_reg {
+	struct page *page;
+	unsigned long offset;
+	size_t len;
+	bool valid;
+};
+static struct tw_scrub_reg tw_scrub_reg;
+static DEFINE_SPINLOCK(tw_scrub_lock);
+
+/* Write "addr:len" (addr in hex, len decimal) to register; "0" to clear.
+ * The store runs in the writer's context, so the writer must be the process
+ * that owns the page. */
+static int tw_scrub_register_set(const char *val, const struct kernel_param *kp)
+{
+	char buf[64];
+	unsigned long addr, len, flags;
+	struct page *page = NULL, *old = NULL;
+	char *sep;
+	size_t n;
+	int ret;
+
+	if (!val)
+		return -EINVAL;
+	n = strlen(val);
+	if (n >= sizeof(buf))
+		return -EINVAL;
+	memcpy(buf, val, n + 1);
+	if (n && buf[n - 1] == '\n')
+		buf[n - 1] = '\0';
+
+	if (buf[0] == '0' && buf[1] == '\0') {
+		spin_lock_irqsave(&tw_scrub_lock, flags);
+		old = tw_scrub_reg.page;
+		tw_scrub_reg.page = NULL;
+		tw_scrub_reg.valid = false;
+		spin_unlock_irqrestore(&tw_scrub_lock, flags);
+		if (old)
+			unpin_user_page(old);
+		return 0;
+	}
+
+	sep = strchr(buf, ':');
+	if (!sep)
+		return -EINVAL;
+	*sep = '\0';
+	if (kstrtoul(buf, 16, &addr) || kstrtoul(sep + 1, 0, &len))
+		return -EINVAL;
+	if (!len || len > PAGE_SIZE ||
+	    (addr & ~PAGE_MASK) + len > PAGE_SIZE)
+		return -EINVAL;
+
+	ret = pin_user_pages_fast(addr & PAGE_MASK, 1, FOLL_WRITE, &page);
+	if (ret != 1)
+		return ret < 0 ? ret : -EFAULT;
+
+	spin_lock_irqsave(&tw_scrub_lock, flags);
+	old = tw_scrub_reg.page;
+	tw_scrub_reg.page = page;
+	tw_scrub_reg.offset = addr & ~PAGE_MASK;
+	tw_scrub_reg.len = len;
+	tw_scrub_reg.valid = true;
+	spin_unlock_irqrestore(&tw_scrub_lock, flags);
+	if (old)
+		unpin_user_page(old);
+
+	pr_info("tripwire: scrub registered %lu bytes at 0x%lx\n", len, addr);
+	return 0;
+}
+
+static int tw_scrub_register_get(char *buffer, const struct kernel_param *kp)
+{
+	return 0;	/* write-only */
+}
+
+static const struct kernel_param_ops tw_scrub_ops = {
+	.set = tw_scrub_register_set,
+	.get = tw_scrub_register_get,
+};
+module_param_cb(scrub_register, &tw_scrub_ops, NULL, 0200);
+
+/* Scrub the registered span if this copy's source is the pinned page.
+ * Returns the number of bytes written, or 0 if this was not that page.
+ * Called after the copy, so the page is still mapped; the pin keeps it
+ * valid.  In-place, and the fill preserves the span's zero map. */
+static size_t tw_scrub_source(const void *src)
+{
+	unsigned long offset, flags;
+	struct page *page;
+	size_t len;
+	void *k;
+
+	if (!scrub || !src || is_vmalloc_addr(src) || !virt_addr_valid(src))
+		return 0;
+	page = virt_to_page((void *)src);
+
+	/* Hold the registry lock across the write.  A concurrent "0" write or
+	 * re-register swaps the entry and unpins the old page only after this
+	 * lock is released, so the page cannot be freed between the identity
+	 * check and the write.  No sleeping under the lock: kmap is atomic and
+	 * the fill is a memset-class loop. */
+	spin_lock_irqsave(&tw_scrub_lock, flags);
+	if (!tw_scrub_reg.valid || tw_scrub_reg.page != page) {
+		spin_unlock_irqrestore(&tw_scrub_lock, flags);
+		return 0;
+	}
+	offset = tw_scrub_reg.offset;
+	len = tw_scrub_reg.len;
+	k = kmap_local_page(page);
+	tw_fill_masked((u8 *)k + offset, (const u8 *)k + offset, len,
+		       tw_fill_seed_next());
+	kunmap_local(k);
+	spin_unlock_irqrestore(&tw_scrub_lock, flags);
+	return len;
 }
 
 
@@ -1885,6 +2025,7 @@ static int tw_arm_export_hook(void)
 
 struct tw_copy_args {
 	void  *dst;
+	const void *src;
 	size_t size;
 };
 
@@ -1899,6 +2040,7 @@ static int tw_copy_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 		return 1;
 
 	args->dst = (void *)regs->di;
+	args->src = (const void *)regs->si;
 	args->size = PAGE_SIZE;
 	return 0;
 }
@@ -1911,7 +2053,7 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 	struct tw_attrib a;
 	struct tw_decision d;
 	u8 stack[TW_SCAN_CHUNK];
-	size_t good, off, poisoned = 0;
+	size_t good, off, poisoned = 0, scrubbed = 0;
 	unsigned long left;
 	bool marked, already;
 
@@ -1962,12 +2104,22 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 		poisoned = tw_rewrite(args->dst, good);
 	tw_mark_source_sanitized(a.tgid);
 
+	/* D2: if this copy's source is the registered page, scrub the span in
+	 * the live page too.  After the copy, so the confirmation above saw the
+	 * real bytes; the current dump is already clean via the dst rewrite. */
+	scrubbed = tw_scrub_source(args->src);
+
 	/* One record when the actor starts being rewritten at the source, and
 	 * one unratelimited record if the canary is later found in a page.
 	 * The per-page repeats are the same event and are not forced. */
 	if (!already || d.confirmed)
 		tw_record("copy_mc_to_kernel", &a, &s, &d, poisoned,
 			  d.confirmed);
+
+	/* The scrub happened after the destination rewrite, so its record
+	 * follows the copy record. */
+	if (scrubbed)
+		tw_record("scrub", &a, &s, &d, scrubbed, true);
 
 	return 0;
 }
@@ -2562,6 +2714,8 @@ static int __init tw_init(void)
 	pr_info("tripwire: filler: %s\n",
 		plausible ? "PLAUSIBLE (zero-preserving decoy)"
 			  : "random bytes");
+	pr_info("tripwire: source scrub: %s\n",
+		scrub ? "ON (registered page)" : "OFF");
 	pr_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
 	return 0;
@@ -2610,6 +2764,20 @@ static void __exit tw_exit(void)
 	}
 	unregister_kprobe(&tw_kp);
 	tw_canary_exit(&tw_can);
+
+	{
+		unsigned long flags;
+		struct page *page;
+
+		spin_lock_irqsave(&tw_scrub_lock, flags);
+		page = tw_scrub_reg.page;
+		tw_scrub_reg.page = NULL;
+		tw_scrub_reg.valid = false;
+		spin_unlock_irqrestore(&tw_scrub_lock, flags);
+		if (page)
+			unpin_user_page(page);
+	}
+
 	pr_info("tripwire: unloaded\n");
 }
 

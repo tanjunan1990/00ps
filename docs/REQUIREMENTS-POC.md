@@ -193,11 +193,23 @@ and are replaced by relative bands against a same-state control.
 
 | ID | Requirement | Acceptance | Status |
 |---|---|---|---|
-| P-SCRUB-1 | LiME: after a capture, the registered secret span is gone from the live page and from the dump | registered-page target re-read after `rmmod` shows 0 copies; dump 0; no oops; 20 repeats | NOT TESTED |
+| P-SCRUB-1 | LiME: after a capture, the registered secret span is gone from the live page and from the dump | target's own read shows gone; decoy present; dump 0; no oops; 20 repeats | **PARTIAL** — 1/1 LiME run: reg=gone, dec=present, dump secret 0, no oops; 20 repeats and a post-`rmmod` re-read pending |
 | P-SCRUB-2 | AVML: same for the `/proc/kcore` route | same, using the kcore offset→physical mapping | NOT TESTED (stretch) |
-| P-SCRUB-3 | Identity gate: scrub only a page the module pinned at registration (`pin_user_pages(FOLL_WRITE)`, GPL export — verify in the symbol audit), never a page found by content alone | a decoy page with identical bytes but not registered survives | NOT TESTED |
-| P-SCRUB-4 | Safety gates: `virt_addr_valid`, `!is_vmalloc_addr`, `pfn_valid`, `!PageReserved`, `!PageSlab`, `!PageHuge`, user-task actor, one record per page, `scrub=0` default | review + run | NOT TESTED |
-| P-SCRUB-5 | Scrub after the copy (so the canary still confirms); the current dump is cleaned by the existing destination rewrite | record order in dmesg | NOT TESTED |
+| P-SCRUB-3 | Identity gate: scrub only a page the module pinned at registration (`pin_user_pages_fast(FOLL_WRITE)`, GPL export), never a page found by content alone | a decoy page with identical bytes but not registered survives | **MET** — decoy present in the 27 Nov run |
+| P-SCRUB-4 | Safety gates: GUP-validated user page, `virt_addr_valid`, `!is_vmalloc_addr`, identity check, user-task actor, `scrub=0` default; unpin on clear/exit | review + run | **PARTIAL** — implemented; `PageHuge`/subpage is not explicitly rejected (identity check fails safe); no owner-exit notifier |
+| P-SCRUB-5 | Scrub after the copy (so the canary still confirms); the current dump is cleaned by the existing destination rewrite; scrub record follows the copy record | record order in dmesg | **MET** — scrub record after `copy_mc_to_kernel`; dump clean in both modes |
+
+**D2 limits (binding, state in the report).**
+- One registration at a time. The pin is held until a `"0"` write or module
+  unload; there is no `mmu_notifier`, so a process that exits leaves its page
+  pinned until unload — do not register a short-lived process.
+- The direct-map write changes every alias of the page (a forked child's COW
+  view, a `MAP_SHARED` page-cache page); it does not dirty the page cache.
+- A hugetlb registration may not match `virt_to_page(src)` (head vs subpage);
+  the identity check then skips the scrub, which fails safe.
+- The scrub runs only through the confirmed-capture copy path (`deceive=1`,
+  actor marked/confirmed); with `deceive=0` it does not run.
+- LiME copy route only; AVML is the stretch.
 
 **Design constraints (binding).**
 - Capture the source at the **copy entry** handler: a kretprobe return `regs->si`
@@ -256,7 +268,7 @@ into a map/ring buffer. Out of scope, not a TODO:
 | When | Work | Gate |
 |---|---|---|
 | 27 Nov | **D3 filler**: implemented (`tw_fill.h`, zero-map-preserving masked fill, all four choke points); simulator; 64/64 tests | **MET for P-DEC-1/2**; deflate ratio 1.14×; P-DEC-3/4/5 open — see `results/2026-11-27-plausible-filler/` |
-| 28 Nov | **D2 scrub, LiME**: registration + pinning + scrub at copy return, `scrub=0` default | P-SCRUB-1/3/4/5 pass; no oops; digest still matches |
+| 27 Nov (early) | **D2 scrub, LiME**: done — registered-page pin, identity-checked scrub at copy return, `scrub=0` default; test in `results/2026-11-27-source-scrub/` | P-SCRUB-3/5 **MET**, P-SCRUB-1/4 **PARTIAL** (1 run); AVML stretch open |
 | 28 Nov (stretch) | **D2 scrub, AVML**: kcore offset→physical mapping | P-SCRUB-2 |
 | 29 Nov | full re-validation (LiME disk/TCP/compress/digest, AVML, R1–R5), docx corrections, freeze 18:00 | every claim maps to a run |
 
@@ -325,3 +337,4 @@ it constrains what those may claim for this phase.
 | 27 Nov | v2: decisions D1–D3 (gcore/`ptrace` OUT; scrub in scope, after the filler; filler first); preloaded-collector ordering OUT; `compress=1` completion conflict recorded for re-test. |
 | 27 Nov | Audit pass: P-DET-1 wording (userspace write not hooked), P-DET-4 → PARTIAL, P-DEC-5 → NOT TESTED, P-DEC-6 re-scoped, P-CON-3 run times corrected, row 8/9 status aligned with the current 00ps table, P-SCRUB-3 symbol-audit note. |
 | 27 Nov | D3 filler implemented and measured: zero-map-preserving masked fill (`tw_fill.h`, `plausible=1`); same-state pair zeros 58 vs 59%, +1 MiB entropy 3.723 vs 3.967, gzip ratio 0.3186 vs 0.2805 (1.14×); fixture zero map exact, canary gone; page-cache confounder documented and absolute bands replaced by relative ones. |
+| 27 Nov | D2 source scrub implemented and tested (LiME): registered-page pin, identity-checked scrub at copy return, `scrub=0` default; scrub=1 reg=gone dec=present, dump 0; unpin-vs-kmap race fixed by holding the registry lock across the write. |
