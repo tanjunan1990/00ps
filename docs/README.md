@@ -1,6 +1,6 @@
 # Documentation index
 
-Last updated: 2026-09-25.
+Last updated: 2026-11-18.
 
 There have been **two implementations** under this project name, and confusing
 them will mislead you.
@@ -16,8 +16,11 @@ them will mislead you.
 
 | Document | What it is |
 |---|---|
+| [PROJECT-MAP.md](PROJECT-MAP.md) | **Orientation.** How the files, layers and functions fit together, and how one event becomes one record. Start here if the code is new to you. |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | **The governing document.** Scope, rules, what counts as done, and the single list of open items. |
 | [REQUIREMENTS-MATRIX.md](REQUIREMENTS-MATRIX.md) | **Requirement-by-requirement status.** IDs, test method, pass criterion, measured state — including deception, stealth and persistence (2026-11-18, extends REQUIREMENTS.md). |
+| [REQUIREMENTS-POC.md](REQUIREMENTS-POC.md) | **Phase scope (27 Nov).** LiME + AVML only: what is in, what is out, the filler and scrub requirements, acceptance bands, and the 00ps corrections. Read before changing code or claims. |
+| [GAP-REVIEW-2026-11-18.md](GAP-REVIEW-2026-11-18.md) | **Verification of the 12-row external gap review.** Which claims are real, which are already recorded, which are scope boundaries, and the evidence for each. Read with the matrix, not instead of it. |
 | [IMPLEMENTATION-BASELINE.md](IMPLEMENTATION-BASELINE.md) | What the code does today, and exactly where its gaps are. |
 | [PLANNING.md](PLANNING.md) | The plan in plain language. |
 | [DESIGN-NOTES.md](DESIGN-NOTES.md) | Decision record: what each section decided, what was rejected, and why. The spec defers here for reasoning. |
