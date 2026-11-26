@@ -1,6 +1,6 @@
 # REQUIREMENTS — POC phase: LiME + AVML physical-memory acquisition
 
-**Status:** DRAFT v2 — scope decided 27 November 2026.
+**Status:** v2 — scope decided 27 November 2026; committed. This is the phase reference.
 **Decisions of record:** D1 `gcore`/`ptrace` out; D2 source scrub in, after the
 filler; D3 plausible filler in, first.
 **Deadline:** 29 November 2026.
