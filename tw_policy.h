@@ -415,6 +415,39 @@ static inline bool tw_policy_sanitize_copy(bool actor_marked,
 }
 
 /* ------------------------------------------------------------------ */
+/* §7.3 — the plausible filler: what to do with a contained block      */
+/*                                                                     */
+/* A real Linux image is mostly blank pages plus ordinary data.  The   */
+/* old response replaced every block with uniform random bytes, which  */
+/* is statistically obvious.  The filler keeps an all-zero block as it */
+/* is (it carries no information, and preserving it reproduces the     */
+/* real zero map) and replaces a non-zero block with plausible content.*/
+/*                                                                     */
+/* The decision is here; the byte generation is in tw_fill.h, because  */
+/* it must stay a pure, seedable function for the unit tests.          */
+/* ------------------------------------------------------------------ */
+
+enum tw_fill_class {
+	TW_FILL_PASS = 0,	/* all-zero: pass through unchanged */
+	TW_FILL_DECOY,		/* non-zero: replace with plausible content */
+};
+
+static inline bool tw_bytes_all_zero(const u8 *p, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (p[i])
+			return false;
+	return true;
+}
+
+static inline enum tw_fill_class tw_policy_fill_class(const u8 *p, size_t n)
+{
+	return tw_bytes_all_zero(p, n) ? TW_FILL_PASS : TW_FILL_DECOY;
+}
+
+/* ------------------------------------------------------------------ */
 /* §6 — the confirmation rule, stated once                             */
 /* ------------------------------------------------------------------ */
 

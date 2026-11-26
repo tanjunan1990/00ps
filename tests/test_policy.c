@@ -8,6 +8,7 @@
 #include <stdio.h>
 
 #include "../tw_policy.h"
+#include "../tw_fill.h"
 #include "tap.h"
 
 static struct tw_attrib att_user(void)
@@ -350,6 +351,113 @@ static void test_sanitize_copy(void)
 		 "an unreadable page is not rewritten on its own");
 }
 
+static void test_zero_block_class(void)
+{
+	u8 b[128];
+
+	memset(b, 0, sizeof(b));
+	TW_CHECK(tw_bytes_all_zero(b, sizeof(b)), "an all-zero block is detected");
+	TW_CHECK(tw_policy_fill_class(b, sizeof(b)) == TW_FILL_PASS,
+		 "an all-zero block is passed through (it carries no information)");
+
+	b[127] = 1;
+	TW_CHECK(!tw_bytes_all_zero(b, sizeof(b)),
+		 "one non-zero byte makes the block non-zero");
+	TW_CHECK(tw_policy_fill_class(b, sizeof(b)) == TW_FILL_DECOY,
+		 "a non-zero block is replaced with plausible content");
+}
+
+static void test_fill_deterministic_and_varied(void)
+{
+	u8 a[TW_FILL_PAGE], b[TW_FILL_PAGE];
+	u8 buf[2 * TW_FILL_PAGE];
+
+	tw_fill_bytes(a, sizeof(a), 0xabcULL);
+	tw_fill_bytes(b, sizeof(b), 0xabcULL);
+	TW_CHECK(!memcmp(a, b, sizeof(a)),
+		 "the same seed produces the same bytes (testability)");
+
+	tw_fill_bytes(b, sizeof(b), 0xabdULL);
+	TW_CHECK(memcmp(a, b, sizeof(a)) != 0,
+		 "a different seed produces different bytes (per-acquisition variation)");
+
+	tw_fill_bytes(buf, sizeof(buf), 0xabcULL);
+	TW_CHECK(memcmp(buf, buf + TW_FILL_PAGE, TW_FILL_PAGE) != 0,
+		 "two adjacent pages are not identical");
+}
+
+static void test_fill_plausible_page(void)
+{
+	u8 a[TW_FILL_PAGE];
+	size_t i, zeros = 0, ndistinct = 0;
+	u8 seen[256];
+
+	memset(seen, 0, sizeof(seen));
+	tw_fill_bytes(a, sizeof(a), 0x1234ULL);
+	for (i = 0; i < sizeof(a); i++) {
+		if (!a[i])
+			zeros++;
+		seen[a[i]] = 1;
+	}
+	for (i = 0; i < 256; i++)
+		ndistinct += seen[i] ? 1 : 0;
+
+	TW_CHECK(zeros > (sizeof(a) * 7) / 100 &&
+		 zeros < (sizeof(a) * 32) / 100,
+		 "a decoy page has a plausible zero fraction, not uniform noise");
+	TW_CHECK(ndistinct > 80,
+		 "a decoy page uses many byte values, like real data");
+}
+
+/* The filler must never emit the sensor's marker: a generated canary in the
+ * output would falsely confirm an acquisition and is a louder tell than the
+ * entropy it replaces. */
+static void test_fill_never_emits_a_marker(void)
+{
+	static const u8 marker[TW_CANARY_LEN] = {
+		0x9b, 0x56, 0x94, 0xca, 0xef, 0x7a, 0x6b, 0x64,
+		0x83, 0x74, 0xa0, 0xed, 0x58, 0xa4, 0xc8, 0xc1,
+		0xbc, 0xe2, 0x78, 0x4e, 0x56, 0x57, 0xea, 0x1d,
+		0x0d, 0x38, 0x59, 0x2b, 0xfa, 0x63, 0x0a, 0x85,
+	};
+	u8 page[TW_FILL_PAGE];
+	size_t p, i, found = 0;
+
+	for (p = 0; p < 2048; p++) {
+		tw_fill_bytes(page, sizeof(page), 0x5000ULL + p);
+		for (i = 0; i + TW_CANARY_LEN <= sizeof(page); i++)
+			if (!memcmp(page + i, marker, TW_CANARY_LEN))
+				found++;
+	}
+	TW_CHECK(found == 0, "no generated page contains a 32-byte marker");
+}
+
+/* A real page is data with holes, not one texture.  The masked fill must keep
+ * the hole map exactly: a zero source byte stays zero, and a non-zero source
+ * byte never becomes a zero (a false hole is a structural tell). */
+static void test_masked_preserves_zero_map(void)
+{
+	u8 src[TW_FILL_PAGE], dst[TW_FILL_PAGE];
+	size_t i, zeros = 0, bad_zero = 0, bad_data = 0;
+
+	for (i = 0; i < sizeof(src); i++)
+		src[i] = (i % 7 == 0) ? 0 : (u8)((i * 31 + 1) | 1);
+
+	tw_fill_masked(dst, src, sizeof(src), 0x77ULL);
+	for (i = 0; i < sizeof(src); i++) {
+		if (!src[i]) {
+			zeros++;
+			if (dst[i])
+				bad_zero++;
+		} else if (!dst[i]) {
+			bad_data++;
+		}
+	}
+	TW_CHECK(zeros > 0, "the test page has zero holes");
+	TW_CHECK(bad_zero == 0, "a zero source byte stays zero (hole map preserved)");
+	TW_CHECK(bad_data == 0, "a non-zero source byte stays non-zero (no false holes)");
+}
+
 int main(void)
 {
 	/* No hand-maintained test count: TW_DONE() prints the plan line from
@@ -372,6 +480,11 @@ int main(void)
 	test_short_write_must_still_be_scanned();
 	test_canary_split_at_a_non_boundary_alignment();
 	test_sanitize_copy();
+	test_zero_block_class();
+	test_fill_deterministic_and_varied();
+	test_fill_plausible_page();
+	test_fill_never_emits_a_marker();
+	test_masked_preserves_zero_map();
 
 	TW_DONE();
 }

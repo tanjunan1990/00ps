@@ -22,9 +22,10 @@ to deception routes; for detect-only routes it is `—`.
 | P-DD-DEVMEM | `dd` | `/dev/mem` | 1 | 1 | 1 | — | junked from byte 0; `STRICT_DEVMEM` stops full run; see `2026-11-25-devmembytes/` |
 | P-KCORE-READ | custom reader | `/proc/kcore` | | | | | |
 | P-GCORE | `gcore` | `/proc/<pid>/task/<tid>/mem` + `pread64` | 2 | 1 | 1 | — | contained only after the task alias; see `2026-11-16-gcore/` |
-| P-PTRACE | `ptrace_peek` | `ptrace` PEEKDATA | 1 | 1 | 1 | — | poisoned return word under `deceive=1`; see `2026-11-25-trace-poison/` |
+| P-PTRACE | `ptrace_peek` | `ptrace` PEEKDATA | 1 | 1 | 0 | — | OUT of this phase (process memory). **Not contained**: 20/40 and 16/40 trials returned the real word under `deceive=1`; the 2026-11-25 result recorded one junk draw. See `../verification-2026-11-25-00ps-stealth.md` |
 | P-PVM-READV | custom | `process_vm_readv` | 1 | 1 | 1 | — | poisoned under `deceive=1`; see `2026-11-25-trace-poison/` |
 | P-LIVE-SWEEP | AVML, dumpit, kcore_dump, dd, fmem, LiME, gcore, ptrace, PVM | all covered routes | 1 | 1 | 1 | — | 2026-11-26 live sweep of every table row; 14 contained, 3 gaps, 2 host-blocked, 1 not exercised; see `2026-11-26-live-vector-sweep/` |
+| P-PLAUSIBLE | LiME disk (plausible filler) | module → `copy_mc_to_kernel` / `kernel_write` | 1 | 1 | 1 | — | 27 Nov: same-state pair zeros 58 vs 59%, +1 MiB entropy 3.723 vs 3.967, gzip ratio 0.3186 vs 0.2805 (1.14×), sidecar == image; see `2026-11-27-plausible-filler/` |
 | P-EBPF-LEMON | LEMON | eBPF `bpf_probe_read_kernel` → userland | 1 | 0 | 0 | — | **GAP**: control and poison identical (entropy 6.176, 1 MiB shared prefix, 0 records) |
 | P-EBPF-EMD | emd | eBPF → userland | 1 | 0 | 0 | — | **GAP**: identical entropy 1.147, 337 KB shared prefix, 0 records |
 | P-LINPMEM | Linpmem + `pmem` | `unlocked_ioctl` → userland | 1 | module load only | 0 | — | **GAP**: control and poison reads byte-identical; no `read()` to hook |

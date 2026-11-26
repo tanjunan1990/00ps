@@ -62,11 +62,11 @@ RAM**. This is phase 2, after the filler. It is split by route:
 
 ### D3 — Plausible filler is **in scope**, and goes **first**
 
-The current filler is random noise: entropy 8.0 vs a real ~1.2–3.0, zeros 0.4%
-vs 40–90%, and a compressed dump 2.2× the real size. This is the project's own
-recorded FAIL (R-DEC-5 and R-DEC-10; R-DEC-6 is re-scoped in §5.3). It is safe
-(it only changes the copy handed to the tool), measurable, and fits the time. It
-ships before the scrub.
+The old filler was random noise: entropy 8.0 vs a real ~1.2–4.0, zeros 0.4% vs
+40–90%, and a compressed dump 2.2× the real size. That was the project's
+recorded FAIL (R-DEC-5 and R-DEC-10; R-DEC-6 is re-scoped in §5.3). The
+replacement is implemented and measured in §5.3; it is safe (it only changes the
+copy handed to the tool) and ships before the scrub.
 
 **On "low entropy".** The target is not a single low number: a real dump is
 mostly zeros (very low entropy) plus used pages (moderate), so the global score
@@ -141,19 +141,48 @@ format valid. An entropy-only result is **not** containment.
 
 ### 5.3 Plausibility — **first work item (D3)**
 
-| ID | Requirement | Acceptance band | Status |
+The filler is implemented in `tw_fill.h` (`plausible=1` default): an all-zero
+block passes through unchanged, and a non-zero block **keeps its exact zero
+map** while only its non-zero bytes are replaced with benign text/pointer/data
+runs. Preserving the zero map is what keeps the structural signal an analyst
+uses; the content is compiled-in and benign.
+
+Measured 27 Nov on a **same-state pair** (page cache dropped before each 8.59 GB
+LiME disk dump; the earlier absolute bands were state-dependent — see the
+page-cache note below):
+
+| Measure | Control | Deployed | Result |
 |---|---|---|---|
-| P-DEC-1 | Full-image zero fraction matches control | 40–47% (full image 43.2%; the 8 MiB low-memory sample is 89.8%) | FAIL |
-| P-DEC-2 | Entropy at +1 MiB after the header matches control | 1.0–1.4 | FAIL |
-| P-DEC-3 | Full-image entropy matches control | 2.7–3.3 | FAIL |
-| P-DEC-4 | `compress=1` output size matches control | 3.75–4.14 GB (ratio 0.44–0.48) | FAIL |
-| P-DEC-5 | Per-page deflate-ratio histogram matches control | KS < 0.1 | NOT TESTED — metric proposed; the uniform-random filler is expected to fail once measured |
-| P-DEC-6 | Two runs differ in content; size is set by the collector and matches the control; class mix within ±2% | SHA differs; size equal; mix ±2% | PARTIAL — content differs; mix not measured. Matrix R-DEC-6's "identical size" basis is the collector's layout, not the filler; re-scope that row |
-| P-DEC-7 | No sensitive marker, canary, or suspicious string in output | 0 hits | PARTIAL |
-| P-DEC-8 | Format preserved: `EMiL`, 6 ranges, digest/sidecar, zlib | unchanged | MET |
+| full-image zeros | 59% | 58% | within 1 point |
+| +1 MiB 64 MiB sample entropy | 3.967 | 3.723 | −0.24 |
+| deflate ratio (gzip -6, full image) | 0.2805 | 0.3186 | **1.14× control** (was 1.005×) |
+| image size | 8,586,055,872 | 8,586,055,872 | equal |
+| `digest=sha256` | n/a | sidecar == image | pass |
+| fixture canary page | 99.22% zeros | 99.22% zeros, canary gone | pass |
+| AVML +1 MiB zeros / entropy | 52.72% / 4.286 | 55.14% / 4.023 | secret 3 → 0 |
+
+**Page-cache confounder (method note).** Two dumps 20 minutes apart differed by
+16 points of zeros (73% vs 57%) with no change to the filler, because the dumps
+themselves fill the page cache. A dump pair is only comparable when the caches
+are dropped before each run, or the runs are interleaved. The absolute bands in
+v1 of this table (40–47%, 1.0–1.4, 2.7–3.3) were measured in a different state
+and are replaced by relative bands against a same-state control.
+
+| ID | Requirement | Acceptance | Status |
+|---|---|---|---|
+| P-DEC-1 | Full-image zero fraction matches a same-state control | within ±3 points | **MET** (58 vs 59%) |
+| P-DEC-2 | Entropy at +1 MiB (64 MiB sample) matches control | within ±0.5 | **MET** (3.723 vs 3.967) |
+| P-DEC-3 | Full-image entropy matches control | within ±0.5 | NOT TESTED — sample used; full-image histogram not measured |
+| P-DEC-4 | Deflate ratio ≤1.2× a same-state control; LiME `compress=1` size | ≤1.2× control | **PARTIAL** — gzip 1.14×; LiME `compress=1` run not re-run |
+| P-DEC-5 | Per-page deflate-ratio histogram matches control | KS < 0.1 | NOT TESTED — metric proposed; not measured |
+| P-DEC-6 | Two deployed runs differ in content; size set by the collector | SHA differs; size equal | PARTIAL — seeded per load; not measured across two full runs |
+| P-DEC-7 | No sensitive marker or canary in output | 0 hits | **MET** for the fixture page and the planted secret; no broad string scan |
+| P-DEC-8 | Format preserved: `EMiL`, 6 ranges, digest/sidecar, zlib | unchanged | **MET** (sidecar == image on the 27 Nov run) |
 
 **Filler rules (binding).**
-- Exact all-zero chunks pass through unchanged; never fabricate partial chunks.
+- An all-zero block passes through; a non-zero block keeps its exact zero map,
+  and only its non-zero bytes are replaced. Never fabricate a zero where the
+  source had data, or data where it had a hole.
 - Never copy real pages into the dump (leaks unrelated secrets, reinserts the canary).
 - Per-acquisition seed; no fixed template; no identical pages across runs.
 - Compiled-in benign vocabulary only. No `mimikatz`, `meterpreter`, `rootkit`,
@@ -226,7 +255,7 @@ into a map/ring buffer. Out of scope, not a TODO:
 
 | When | Work | Gate |
 |---|---|---|
-| 27 Nov | **D3 filler**: policy + zero-aware/benign filler, all four choke points; offline simulator; unit tests | P-DEC bands met; LiME disk/TCP/compress + AVML still valid; two runs differ |
+| 27 Nov | **D3 filler**: implemented (`tw_fill.h`, zero-map-preserving masked fill, all four choke points); simulator; 64/64 tests | **MET for P-DEC-1/2**; deflate ratio 1.14×; P-DEC-3/4/5 open — see `results/2026-11-27-plausible-filler/` |
 | 28 Nov | **D2 scrub, LiME**: registration + pinning + scrub at copy return, `scrub=0` default | P-SCRUB-1/3/4/5 pass; no oops; digest still matches |
 | 28 Nov (stretch) | **D2 scrub, AVML**: kcore offset→physical mapping | P-SCRUB-2 |
 | 29 Nov | full re-validation (LiME disk/TCP/compress/digest, AVML, R1–R5), docx corrections, freeze 18:00 | every claim maps to a run |
@@ -295,3 +324,4 @@ it constrains what those may claim for this phase.
 | 26 Nov | v1 draft: LiME + AVML scope, LEMON OUT, filler and scrub both deferred. |
 | 27 Nov | v2: decisions D1–D3 (gcore/`ptrace` OUT; scrub in scope, after the filler; filler first); preloaded-collector ordering OUT; `compress=1` completion conflict recorded for re-test. |
 | 27 Nov | Audit pass: P-DET-1 wording (userspace write not hooked), P-DET-4 → PARTIAL, P-DEC-5 → NOT TESTED, P-DEC-6 re-scoped, P-CON-3 run times corrected, row 8/9 status aligned with the current 00ps table, P-SCRUB-3 symbol-audit note. |
+| 27 Nov | D3 filler implemented and measured: zero-map-preserving masked fill (`tw_fill.h`, `plausible=1`); same-state pair zeros 58 vs 59%, +1 MiB entropy 3.723 vs 3.967, gzip ratio 0.3186 vs 0.2805 (1.14×); fixture zero map exact, canary gone; page-cache confounder documented and absolute bands replaced by relative ones. |

@@ -67,6 +67,7 @@
 #include <linux/magic.h>
 #include <linux/fdtable.h>
 #include <linux/rcupdate.h>
+#include <linux/atomic.h>
 #include <linux/ptrace.h>
 
 /* The installed headers omit <linux/tainted.h> on 7.0, but struct module
@@ -89,6 +90,7 @@
 #include <linux/random.h>
 
 #include "tw_policy.h"
+#include "tw_fill.h"
 #include "tw_canary.h"
 #include "tw_attrib.h"
 
@@ -182,6 +184,27 @@ MODULE_PARM_DESC(junk_random,
 static bool loud;
 module_param(loud, bool, 0644);
 MODULE_PARM_DESC(loud, "1 = print every record without rate limiting (test only)");
+
+/* §7.3 plausible filler.  On by default: uniform random bytes are the
+ * measurable tell (entropy 8.0 vs ~1.2-3.0, 0.4% zeros vs 40-90%, and a
+ * compressed dump 2.2x the control).  plausible=0 keeps the old random
+ * response for a control run. */
+static bool plausible = true;
+module_param(plausible, bool, 0644);
+MODULE_PARM_DESC(plausible,
+		 "1 = fill contained blocks with plausible memory content (default); 0 = random");
+
+/* One seed per load, advanced per block so pages differ but the stream is
+ * reproducible from the load seed for a given run. */
+static u64 tw_fill_seed;
+static atomic_t tw_fill_seq = ATOMIC_INIT(0);
+
+static u64 tw_fill_seed_next(void)
+{
+	u64 n = (u64)atomic_inc_return(&tw_fill_seq);
+
+	return tw_fill_seed ^ (n * 0x9E3779B97F4A7C15ULL);
+}
 
 
 /* Resolve an fd to its struct file and PIN it.
@@ -800,23 +823,36 @@ static struct kretprobe tw_krp_open = {
 	.maxactive = 64,
 };
 
-/* Overwrite a user buffer, in chunks.  Default fill is zeros (reads as
- * unmapped/swapped pages); junk_random=1 uses kernel random bytes.
- * Uses the nofault variant: kretprobe handlers run with page faults
- * disabled, but the kernel just wrote the read data into this buffer,
- * so the pages are resident and the copy succeeds. */
+/* Overwrite a user buffer, in chunks.  plausible=1 (default) writes the
+ * zero-preserving plausible filler; plausible=0 with junk_random=1 keeps the
+ * old random response.  A zero chunk is passed through untouched: it carries
+ * no information and preserves the real zero map.  Uses the nofault variants:
+ * kretprobe handlers run with page faults disabled, but the kernel just wrote
+ * the read data into this buffer, so the pages are resident. */
 static void junkify(void __user *buf, long n)
 {
-	u8 tmp[256];
+	u8 src[256], out[256];
 
 	while (n > 0) {
-		long c = min(n, (long)sizeof(tmp));
+		long c = min(n, (long)sizeof(src));
+		bool readable = !copy_from_user_nofault(src, buf, c);
 
-		if (junk_random)
-			get_random_bytes(tmp, c);
+		if (readable && tw_bytes_all_zero(src, c)) {
+			buf += c;
+			n -= c;
+			continue;
+		}
+		if (!readable)
+			memset(src, 0xff, c);	/* unreadable: treat as data */
+
+		if (plausible)
+			tw_fill_masked(out, src, c, tw_fill_seed_next());
+		else if (junk_random)
+			get_random_bytes(out, c);
 		else
-			memset(tmp, 0, c);
-		if (copy_to_user_nofault(buf, tmp, c))
+			memset(out, 0, c);
+
+		if (copy_to_user_nofault(buf, out, c))
 			break;
 		buf += c;
 		n -= c;
@@ -1652,7 +1688,32 @@ static bool tw_is_zlib_stream(const void *buf, size_t count)
 	return ((((u16)h[0] << 8) | h[1]) % 31) == 0;
 }
 
-/* Replace n bytes of the caller's buffer with random bytes.  memcpy rather than
+/* Fault-safe zero test for a kernel buffer.  The canary scan reads these
+ * buffers with copy_from_kernel_nofault because an arbitrary kernel_write
+ * caller may hand us an unreadable address; a direct byte read here would
+ * fault.  An unreadable buffer is treated as non-zero, so it is filled rather
+ * than passed through -- the safe direction, since passing an unreadable real
+ * page through would leak it. */
+static bool tw_kernel_is_zero(const void *buf, size_t n)
+{
+	u8 tmp[TW_SCAN_CHUNK];
+	size_t off = 0;
+
+	while (off < n) {
+		size_t c = min_t(size_t, TW_SCAN_CHUNK, n - off);
+
+		if (copy_from_kernel_nofault(tmp, (const u8 *)buf + off, c))
+			return false;
+		if (!tw_bytes_all_zero(tmp, c))
+			return false;
+		off += c;
+	}
+	return true;
+}
+
+/* Replace n bytes of the caller's buffer with the contained content.
+ * plausible=1 (default) writes the plausible filler from tw_fill.h; plausible=0
+ * keeps the old uniform-random response for a control run.  memcpy rather than
  * copy_to_kernel_nofault: the latter is not exported on 7.0, so linking it
  * would make the module refuse to load.  The destination is a collector's own
  * buffer on a path gated by a confirmed canary or by a time-bounded mark on the
@@ -1662,6 +1723,12 @@ static size_t tw_rewrite(void *buf, size_t n)
 {
 	u8 tmp[256];
 	size_t off = 0;
+
+	if (plausible) {
+		tw_fill_masked((u8 *)buf, (const u8 *)buf, n,
+			       tw_fill_seed_next());
+		return n;
+	}
 
 	while (off < n) {
 		size_t c = min(n - off, sizeof(tmp));
@@ -1748,8 +1815,13 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 		if (!source_done && !zpass &&
 		    !tw_is_lime_range_header(buf, count) &&
 		    !tw_is_lime_digest_sidecar(file, buf, count) &&
-		    (d.confirmed || marked))
-			poisoned = tw_rewrite((void *)buf, count);
+		    (d.confirmed || marked)) {
+			/* A zero block carries no information.  Passing it
+			 * through reproduces the real zero map instead of
+			 * painting every page as one texture. */
+			if (!tw_kernel_is_zero(buf, count))
+				poisoned = tw_rewrite((void *)buf, count);
+		}
 	}
 
 	/* Boundary fires on every call, so this always records: §6 gives
@@ -1886,7 +1958,8 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 		tw_mark_deceptive(a.tgid);
 		tw_mark_copy_hit(a.tgid);
 	}
-	poisoned = tw_rewrite(args->dst, good);
+	if (!tw_kernel_is_zero(args->dst, good))
+		poisoned = tw_rewrite(args->dst, good);
 	tw_mark_source_sanitized(a.tgid);
 
 	/* One record when the actor starts being rewritten at the source, and
@@ -2017,7 +2090,8 @@ static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
 				size_t len = vec[i].iov_len;
 				size_t keep = tw_send_window(a.tgid, len);
 
-				if (len > keep)
+				if (len > keep &&
+				    !tw_kernel_is_zero(base + keep, len - keep))
 					poisoned += tw_rewrite(base + keep, len - keep);
 			}
 			rewrote = true;
@@ -2319,6 +2393,10 @@ static int __init tw_init(void)
 {
 	int ret;
 
+	/* One filler seed per load; the per-block sequence advances from it so
+	 * pages differ within a run and between loads. */
+	tw_fill_seed = get_random_u64();
+
 	/* Plant the content marker first: the export hook armed below reads
 	 * it, and a sensor that can be observed before its canary exists would
 	 * report "no content" for a dump that did in fact carry it. */
@@ -2479,8 +2557,11 @@ static int __init tw_init(void)
 		tw_sendfile_armed ? "armed" : "NOT ARMED",
 		tw_copyrange_armed ? "armed" : "NOT ARMED");
 	pr_info("tripwire: export response: %s\n",
-		deceive ? "DECEIVE (confirmed actor, random bytes)"
+		deceive ? "DECEIVE (confirmed actor, rewritten content)"
 			: "DETECT ONLY (deceive=0)");
+	pr_info("tripwire: filler: %s\n",
+		plausible ? "PLAUSIBLE (zero-preserving decoy)"
+			  : "random bytes");
 	pr_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
 	return 0;

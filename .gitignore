@@ -12,6 +12,7 @@ modules.order
 
 # userspace test binaries
 tests/test_policy
+tools/tw_fill_sim
 
 # fixture output
 *.img

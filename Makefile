@@ -35,6 +35,7 @@ clean:
 	@if [ -d "$(KDIR)" ]; then $(MAKE) -C $(KDIR) M=$(PWD) clean; fi
 	@rm -f $(KO)
 	@rm -f tests/test_policy
+	@rm -f tools/tw_fill_sim
 
 # 策略层单元测试。tw_policy.h 是唯一存放判定的地方,它在内核态和用户态
 # 都能编译,所以这些测试在任何有 C 编译器的主机上都能跑 —— 包括这台
@@ -44,8 +45,18 @@ TWTEST := tests/test_policy
 test: $(TWTEST)
 	@./$(TWTEST)
 
-$(TWTEST): tests/test_policy.c tests/tap.h tw_policy.h
+$(TWTEST): tests/test_policy.c tests/tap.h tw_policy.h tw_fill.h
 	$(CC) -std=c99 -Wall -Wextra -I. -o $@ tests/test_policy.c
+
+# Offline filler simulator: builds a synthetic image from tw_fill.h and
+# reports the same zero/entropy/compression statistics the host measures.
+FILLSIM := tools/tw_fill_sim
+
+fill-sim: $(FILLSIM)
+	@./$(FILLSIM)
+
+$(FILLSIM): tools/tw_fill_sim.c tw_fill.h tw_policy.h
+	$(CC) -std=c99 -O2 -Wall -Wextra -I. -o $@ tools/tw_fill_sim.c -lz -lm
 
 check: all
 	@echo "--- 当前运行内核 ---"
