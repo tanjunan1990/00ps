@@ -32,9 +32,10 @@ its sysfs directory. `rmmod` then fails; the VM is rebooted to unload. Run 1
    warning. The module cannot suppress these; they are the kernel's own
    messages. It also cannot clear the 12288 taint.
 3. **`/proc/kallsyms` still shows `tw_init [tripwire_lkm]` after the list
-   unlink.** On 7.0 the module's kallsyms are not derived solely from the
-   modules list; the `mod_tree`/module kallsyms path still exposes the symbol.
-   This is the S1.2 work.
+   unlink.** The survivor is the **ftrace section**, fed by `ftrace_mod_maps`:
+   the module's own ftrace-based kprobes create that map when `do_init_module`
+   frees the init text. The module section is empty; `mod_tree` is not the
+   cause. This is S2 work (see `STEALTH-S2-RESEARCH-PLAN.md`).
 4. **The kprobe list remains.** The probes are still registered on four
    vmlinux symbols; converting them to tracepoints (or removing them) is S1.2.
 5. **The all-or-none gate declares the build visible.** Four ordinary surfaces
@@ -54,7 +55,7 @@ its sysfs directory. `rmmod` then fails; the VM is rebooted to unload. Run 1
 **Good enough?** For S1.1: it proves the first two surfaces close, and it
 identifies the hard residuals. For stealth as a whole: **no** — the kernel
 loader names the module, kallsyms still exposes a symbol, the kprobes remain, and
-the taint is permanent for the boot. The next work is S1.2 (kallsyms/mod_tree,
+the taint is permanent for the boot. The next work is S2 (ftrace map,
 kprobes → tracepoints); the taint and kernel loader messages are documented
 residuals, not closable by the module.
 

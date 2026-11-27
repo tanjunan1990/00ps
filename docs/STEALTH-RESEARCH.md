@@ -81,7 +81,7 @@ no-go and the code's own “deliberately does NOT hide itself.”
 |---|---|---|---|
 | `list_del_init(&THIS_MODULE->list)` + scrub `LIST_POISON` | `/proc/modules`, `lsmod` | kset, `mod_tree`, vmap list/tree, `bug_list`, ftrace maps, memory carve | hides one source; list-vs-kset caught 23/55 rootkits alone |
 | `kobject_del()` / kset unlink | `/sys/module` | module list, `mod_tree`, vmap, ftrace | half-measure |
-| kallsyms removal (implicit via list unlink) | `[tripwire_lkm]` tags | symbols resolve to bare addresses in traces (anomaly), `[__builtin__kprobes]`, code in `/proc/kcore` | “free” but itself a tell |
+| kallsyms removal (implicit via list unlink) | `[tripwire_lkm]` tags in the **module section** | the **ftrace section** still emits the module's init symbol via `ftrace_mod_maps` (host-conditional; the module's own ftrace kprobes create it); symbols resolve to bare addresses in traces (anomaly); `/proc/kcore` | “free” for the module section, not for the ftrace line — corrected 27 Nov |
 | kprobe hiding | kprobe list | `kprobe_table`, `__builtin__kprobes`, callback pointers in module text | no supported way; unregister = lose the hook |
 
 **The decisive result:** Nagy et al. (DFRWS US 2025) evaluated 55 dumps across 27
