@@ -1,42 +1,46 @@
-/* tests/host/redact_target.c -- hold a page with a session secret and
- * self-register it for the redact=1 copy hook (phase 1).
+/* tests/host/redact_target.c -- hold one page filled with a distinctive in-place
+ * pattern (0xDE 0xAD 0xBE 0xEF repeated) and self-register it for the redact=1
+ * copy hook (phase 1).
  *
- * The process that owns the page MUST write "addr:len" to scrub_register
- * itself: tw_scrub_register_set() runs pin_user_pages_fast(FOLL_WRITE) in the
- * WRITER's process context, so a shell `echo` pins the shell's (wrong/absent)
- * mapping and fails.  mmap() is page-aligned, so we register the whole 4096-byte
- * page (offset 0, len 4096); the secret sits at offset 0 inside that span.
+ * The pattern is written byte-by-byte with a loop, not a string literal and not
+ * argv and not a file, so the ONLY place a 64-byte "DEADBEEF..." run exists in
+ * RAM is this mmap'd anonymous page.  A streaming byte-scan of the dump then
+ * answers unambiguously whether THIS page was redacted.
+ *
+ * The owner process must write "addr:len" to scrub_register itself (the pin
+ * runs in the writer's own mm).
  *
  * Build: cc -O2 -o redact_target redact_target.c
- * Run:   sudo ./redact_target '<SECRET>' > log &
+ * Run:   sudo ./redact_target > log &
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #define SYSFS "/sys/module/tripwire_lkm/parameters/scrub_register"
 #define PAGE  4096u
 
-int main(int argc, char **argv)
+int main(void)
 {
-	const char *secret = argc > 1 ? argv[1] : "REDACT-SECRET-default";
-	size_t len = strlen(secret) + 1;          /* include NUL */
-	char *reg, cmd[80];
+	unsigned char *reg, cmd[80];
 	int fd, n, i;
 
 	setvbuf(stdout, NULL, _IONBF, 0);
 	reg = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
 		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (reg == MAP_FAILED) { perror("mmap"); return 1; }
-	if (mlock(reg, PAGE)) perror("mlock");    /* belt-and-suspenders vs swap */
-	memset(reg, 0, PAGE);
-	memcpy(reg, secret, len);                 /* secret at offset 0 */
+	if (mlock(reg, PAGE)) perror("mlock");
+	for (i = 0; i < PAGE; i += 4) {          /* DE AD BE EF repeated */
+		reg[i + 0] = 0xDE;
+		reg[i + 1] = 0xAD;
+		reg[i + 2] = 0xBE;
+		reg[i + 3] = 0xEF;
+	}
 
-	printf("addr=%lx secret=%s len=%zu\n", (unsigned long)reg, secret, len);
+	printf("addr=%lx marker=deadbeef len=%u\n", (unsigned long)reg, PAGE);
 
 	fd = open(SYSFS, O_WRONLY);
 	if (fd < 0) {
@@ -52,7 +56,7 @@ int main(int argc, char **argv)
 	}
 
 	for (i = 0; ; i++) {
-		printf("live=%s t=%d\n", memcmp(reg, secret, len) ? "gone" : "present", i);
+		printf("live=%s t=%d\n", reg[0] == 0xDE ? "present" : "gone", i);
 		sleep(2);
 	}
 	return 0;
