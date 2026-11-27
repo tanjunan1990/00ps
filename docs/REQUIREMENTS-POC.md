@@ -147,6 +147,19 @@ map** while only its non-zero bytes are replaced with benign text/pointer/data
 runs. Preserving the zero map is what keeps the structural signal an analyst
 uses; the content is compiled-in and benign.
 
+**Legitimacy note (27 Nov).** These are first-order **statistical** checks, not
+legitimacy. The current whole-image filler is structurally invalid: there is no
+real `init_task`/`task_struct`, the corpus itself manufactures the kernel banner
+(Volatility found 16,356 copies in the deployed dump vs 2,743 in the control,
+with concatenated runs), and the first 64 KiB is real while the rest is
+synthetic. The container is valid (LiME headers/ranges/digest) but the content
+is not a Linux memory image; `linux.pslist` cannot run on it (and cannot run on
+the control either without an exact ISF for this kernel). The evidence, the
+L1/L2/L3 framing and the proposed P-FMT/P-LEG requirements are in
+[`FAKE-DUMP-LEGITIMACY-RESEARCH.md`](FAKE-DUMP-LEGITIMACY-RESEARCH.md). The only
+path to a legitimate image is a design change — leave the structural pages
+real and redact only named artifacts (P-LEG-2) — not a better filler.
+
 Measured 27 Nov on two pairs (page cache dropped before each 8.59 GB LiME disk
 dump; the earlier absolute bands were state-dependent — see the page-cache
 note below):
