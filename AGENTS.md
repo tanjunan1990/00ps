@@ -2,7 +2,7 @@
 
 ## The repository
 
-**Canonical remote: https://github.com/tanjunan1990/vestige.git**
+**Canonical remote: https://github.com/tanjunan1990/00ps.git**
 
 `ja-poc/` is the working tree for it; `origin` is already configured. Work here,
 commit here, and push to this repo — do not create another remote or a new
