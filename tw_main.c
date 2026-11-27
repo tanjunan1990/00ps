@@ -246,6 +246,15 @@ module_param(scrub, bool, 0644);
 MODULE_PARM_DESC(scrub,
 		 "1 = also scrub a registered source page at copy time (default 0)");
 
+/* Selective deceive (redact=1): rewrite the *copy* of a sensitive page only
+ * (the registered user page or a canary page) and leave every other page
+ * real.  Deceive-only: the live source page is never written, unlike scrub.
+ * Off by default; the whole-image filler remains the shipped response. */
+static bool redact;
+module_param(redact, bool, 0644);
+MODULE_PARM_DESC(redact,
+		 "1 = selective deceive: redact only registered/canary pages in the dump (default 0)");
+
 struct tw_scrub_reg {
 	struct page *page;
 	unsigned long offset;
@@ -358,6 +367,53 @@ static size_t tw_scrub_source(const void *src)
 		       tw_fill_seed_next());
 	kunmap_local(k);
 	spin_unlock_irqrestore(&tw_scrub_lock, flags);
+	return len;
+}
+
+/* Selective deceive (redact=1): rewrite the *copy* of a sensitive page only.
+ * Sensitive = the registered user page (tw_scrub_reg) or a canary page.  The
+ * live source page is never written here -- this is deception, not the
+ * in-place scrub tw_scrub_source() performs.  Returns bytes redacted, or 0 if
+ * this page is not sensitive. */
+static size_t tw_redact_copy(const void *src, void *dst, size_t good)
+{
+	unsigned long offset = 0, flags;
+	struct page *page;
+	size_t len = 0;
+	int i;
+
+	if (!src || !dst || is_vmalloc_addr(src) || !virt_addr_valid(src))
+		return 0;
+	page = virt_to_page((void *)src);
+
+	/* 1. the registered user page */
+	spin_lock_irqsave(&tw_scrub_lock, flags);
+	if (tw_scrub_reg.valid && tw_scrub_reg.page == page) {
+		offset = tw_scrub_reg.offset;
+		len = tw_scrub_reg.len;
+	}
+	spin_unlock_irqrestore(&tw_scrub_lock, flags);
+
+	/* 2. a canary page: redact the 32-byte marker (the rest of the page is
+	 * zeroed at plant time, so it carries no information). */
+	if (!len) {
+		for (i = 0; i < tw_can.npages; i++) {
+			if (virt_to_page(tw_can.pages[i]) == page) {
+				offset = 0;
+				len = TW_CANARY_LEN;
+				break;
+			}
+		}
+	}
+
+	if (!len || offset >= good)
+		return 0;
+	if (offset + len > good)
+		len = good - offset;
+
+	/* Rewrite the copy in place; the source page is untouched. */
+	tw_fill_masked((u8 *)dst + offset, (const u8 *)dst + offset, len,
+		       tw_fill_seed_next());
 	return len;
 }
 
@@ -1971,7 +2027,7 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	if (deceive && a.task_kind == TW_TASK_USER && a.tgid_known) {
 		if (d.confirmed)
 			tw_mark_deceptive(a.tgid);
-		if (!source_done && !zpass &&
+		if (!redact && !source_done && !zpass &&
 		    !tw_is_lime_range_header(buf, count) &&
 		    !tw_is_lime_digest_sidecar(file, buf, count) &&
 		    (d.confirmed || marked)) {
@@ -2111,6 +2167,22 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 	}
 
 	d = tw_policy_decide(&a, &s);
+
+	if (redact) {
+		/* Selective deceive: redact by page identity, independent of the
+		 * actor-marking gate.  A registered secret page must be redacted
+		 * even when it is copied before the first canary page is seen. */
+		poisoned = tw_redact_copy(args->src, args->dst, good);
+		if (d.confirmed) {
+			tw_mark_deceptive(a.tgid);
+			tw_mark_copy_hit(a.tgid);
+		}
+		tw_mark_source_sanitized(a.tgid);
+		if (!already || d.confirmed)
+			tw_record("copy_mc_to_kernel", &a, &s, &d, poisoned,
+				  d.confirmed);
+		return 0;
+	}
 
 	if (!tw_policy_sanitize_copy(marked, s.content))
 		return 0;
@@ -2255,7 +2327,7 @@ static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
 	if (deceive && !source_done) {
 		if (d.confirmed)
 			tw_mark_deceptive(a.tgid);
-		if (d.confirmed || marked) {
+		if (!redact && (d.confirmed || marked)) {
 			for (i = 0; i < num; i++) {
 				u8 *base = (u8 *)vec[i].iov_base;
 				size_t len = vec[i].iov_len;

@@ -30,7 +30,7 @@ int tw_canary_init(struct tw_canary *c)
 	get_random_bytes(c->magic, TW_CANARY_LEN);
 
 	while (c->npages < TW_CANARY_PAGES) {
-		void *p = (void *)__get_free_page(GFP_KERNEL);
+		void *p = (void *)__get_free_page(GFP_KERNEL | __GFP_ZERO);
 
 		if (!p)
 			break;
