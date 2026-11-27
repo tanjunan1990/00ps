@@ -11,6 +11,8 @@
 
 #include "tw_canary.h"
 
+extern bool tw_quiet;
+
 /*
  * Plant the marker. Allocates one page rather than a small buffer on
  * purpose: a single order-0 page sits in the direct map, so it is present
@@ -39,11 +41,11 @@ int tw_canary_init(struct tw_canary *c)
 		return -ENOMEM;
 
 	/* The first address is printed for the test fixture to read (Task 7).
-	 * It is concealment-relevant and P4 (§9) removes this line. P1 is not
-	 * concealed, and a canary whose location the *test* cannot learn is a
-	 * canary that cannot be tested. */
-	pr_info("tripwire: canary planted at %px len %zu pages %d\n",
-		c->pages[0], c->len, c->npages);
+	 * It is concealed only in the opt-in quiet build (conceal=1); the
+	 * visible build keeps it so the fixture can still learn the address. */
+	if (!tw_quiet)
+		pr_info("tripwire: canary planted at %px len %zu pages %d\n",
+			c->pages[0], c->len, c->npages);
 	return 0;
 }
 

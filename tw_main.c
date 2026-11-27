@@ -88,6 +88,7 @@
 #include <linux/minmax.h>
 #include <linux/kprobes.h>
 #include <linux/random.h>
+#include <linux/kobject.h>
 #include <linux/mm.h>
 #include <linux/highmem.h>
 #include <linux/kstrtox.h>
@@ -187,6 +188,20 @@ MODULE_PARM_DESC(junk_random,
 static bool loud;
 module_param(loud, bool, 0644);
 MODULE_PARM_DESC(loud, "1 = print every record without rate limiting (test only)");
+
+/* Opt-in concealment (S1.1).  Default off: the shipped build is visible and
+ * every measured claim is against that build.  With conceal=1 the module
+ * unlinks itself from /proc/modules and removes /sys/module/tripwire_lkm, and
+ * all manifest/record prints are suppressed.  rmmod then stops working; the
+ * build is only shippable if every ordinary surface is closed (P-STL-2). */
+static bool conceal;
+/* Shared with tw_canary.c: suppress the visible build's canary-address print
+ * only when the concealed build is requested.  The fixture reads that line. */
+bool tw_quiet;
+module_param(conceal, bool, 0644);
+MODULE_PARM_DESC(conceal,
+		 "1 = unlink from /proc/modules and /sys/module and silence the manifest (experimental; rmmod stops working; default 0)");
+#define tw_info(fmt, ...) do { if (!conceal) pr_info(fmt, ##__VA_ARGS__); } while (0)
 
 /* §7.3 plausible filler.  On by default: uniform random bytes are the
  * measurable tell (entropy 8.0 vs ~1.2-3.0, 0.4% zeros vs 40-90%, and a
@@ -296,7 +311,7 @@ static int tw_scrub_register_set(const char *val, const struct kernel_param *kp)
 	if (old)
 		unpin_user_page(old);
 
-	pr_info("tripwire: scrub registered %lu bytes at 0x%lx\n", len, addr);
+	tw_info("tripwire: scrub registered %lu bytes at 0x%lx\n", len, addr);
 	return 0;
 }
 
@@ -538,7 +553,7 @@ static void tw_learn_channel_inodes(void)
 		fput(f);
 		learned++;
 	}
-	pr_info("tripwire: learned %d channel inode(s) for identity checks\n",
+	tw_info("tripwire: learned %d channel inode(s) for identity checks\n",
 		learned);
 }
 
@@ -741,6 +756,9 @@ static void tw_record(const char *where, const struct tw_attrib *a,
 	static const char * const kind[] = { "attempt", "success", "inferred" };
 	static const char * const content[] = { "absent", "present", "unreadable" };
 
+	if (conceal)
+		return;
+
 	tw_attrib_format(attrib, sizeof(attrib), a);
 
 	/* A confirmation is the event the project exists to record, and it is
@@ -843,8 +861,9 @@ static int tw_pre_open(struct kprobe *p, struct pt_regs *regs)
 
 	/* One-time proof of life: if the hook NEVER fires, this line never
 	 * appears in dmesg and we know the probe sits on a dead path. */
-	pr_info_once("tripwire: open hook is live (first open seen by pid %d %s)\n",
-		     task_tgid_nr(current), current->comm);
+	if (!conceal)
+		pr_info_once("tripwire: open hook is live (first open seen by pid %d %s)\n",
+			     task_tgid_nr(current), current->comm);
 
 	{
 		struct tw_signals  s;
@@ -896,7 +915,7 @@ static int tw_arm_open_hook(void)
 		ret = register_kprobe(&tw_kp);
 		if (!ret) {
 			tw_open_mode = candidates[i].mode;
-			pr_info("tripwire: open hook armed on %s\n",
+			tw_info("tripwire: open hook armed on %s\n",
 				candidates[i].sym);
 			if (i == ARRAY_SIZE(candidates) - 1)
 				pr_warn("tripwire: WARNING: hooked open() only; "
@@ -948,7 +967,7 @@ static int tw_ret_open(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 		if (file) {
 			poison_add(file);
-			pr_warn("tripwire: poisoning reads on fd %ld by pid %d (%s)\n",
+			tw_info("tripwire: poisoning reads on fd %ld by pid %d (%s)\n",
 				fd, tgid, current->comm);
 			fput(file);
 		}
@@ -1998,7 +2017,7 @@ static int tw_arm_export_hook(void)
 		if (!ret) {
 			tw_export_sym = candidates[i];
 			tw_kwrite_armed = true;
-			pr_info("tripwire: export boundary armed on %s\n",
+			tw_info("tripwire: export boundary armed on %s\n",
 				candidates[i]);
 			return 0;
 		}
@@ -2281,7 +2300,7 @@ static int tw_pre_module_load(struct kprobe *p, struct pt_regs *regs)
 	struct module *mod = (struct module *)regs->di;
 
 	if (mod)
-		pr_warn("tripwire: kernel module loading: %s (by pid %d %s)\n",
+		tw_info("tripwire: kernel module loading: %s (by pid %d %s)\n",
 			mod->name, task_tgid_nr(current), current->comm);
 
 	/* Module-route pre-arm, added 2026-11-15 after the repeats showed that
@@ -2299,7 +2318,7 @@ static int tw_pre_module_load(struct kprobe *p, struct pt_regs *regs)
 	if (deceive && mod &&
 	    (mod->taints & (BIT(TAINT_OOT_MODULE) | BIT(TAINT_UNSIGNED_MODULE)))) {
 		tw_mark_deceptive(task_tgid_nr(current));
-		pr_warn("tripwire: out-of-tree module %s -- export response pre-armed for pid %d\n",
+		tw_info("tripwire: out-of-tree module %s -- export response pre-armed for pid %d\n",
 			mod->name, task_tgid_nr(current));
 	}
 	return 0;
@@ -2541,6 +2560,17 @@ static struct kretprobe tw_krp_pvm_readv = {
 	.maxactive = 64,
 };
 
+/* S1.1: unlink the module from the kernel's module list and remove its sysfs
+ * directory.  Deliberately opt-in; rmmod cannot find an unlinked module, so
+ * the only way back is a reboot. */
+static void tw_conceal_live(void)
+{
+	if (!conceal)
+		return;
+	list_del_init(&THIS_MODULE->list);
+	kobject_del(&THIS_MODULE->mkobj.kobj);
+}
+
 static int __init tw_init(void)
 {
 	int ret;
@@ -2548,6 +2578,7 @@ static int __init tw_init(void)
 	/* One filler seed per load; the per-block sequence advances from it so
 	 * pages differ within a run and between loads. */
 	tw_fill_seed = get_random_u64();
+	tw_quiet = conceal;
 
 	/* Plant the content marker first: the export hook armed below reads
 	 * it, and a sensor that can be observed before its canary exists would
@@ -2615,7 +2646,7 @@ static int __init tw_init(void)
 	 * refuse the compressed stream, but by corrupting its framing. */
 	if (!register_kretprobe(&tw_krp_copy)) {
 		tw_copy_armed = true;
-		pr_info("tripwire: page-copy rewrite armed on copy_mc_to_kernel "
+		tw_info("tripwire: page-copy rewrite armed on copy_mc_to_kernel "
 			"(compress=1 contained before deflate)\n");
 	} else {
 		pr_warn("tripwire: copy_mc_to_kernel unprobeable -- compressed "
@@ -2649,7 +2680,7 @@ static int __init tw_init(void)
 			"module-load blocking unavailable\n", ret);
 	} else {
 		tw_loadblock_armed = true;
-		pr_info("tripwire: module-load blocking %s\n",
+		tw_info("tripwire: module-load blocking %s\n",
 			block_modules ? "ON (all further insmod will fail)"
 				      : "available but OFF (default)");
 	}
@@ -2678,46 +2709,47 @@ static int __init tw_init(void)
 	 * to arm looks exactly like a clean host, so what P1 armed is printed
 	 * rather than left to be inferred. */
 	if (tw_kwrite_armed)
-		pr_info("tripwire: capability manifest -- export boundary "
+		tw_info("tripwire: capability manifest -- export boundary "
 			"(optional, the only confirming signal in P1): "
 			"ARMED (%s)\n", tw_export_sym);
 	else
-		pr_info("tripwire: capability manifest -- export boundary "
+		tw_info("tripwire: capability manifest -- export boundary "
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
-	pr_info("tripwire: page-copy rewrite (compress=1): %s\n",
+	tw_info("tripwire: page-copy rewrite (compress=1): %s\n",
 		tw_copy_armed ? "ARMED (copy_mc_to_kernel, before deflate)"
 			      : "NOT ARMED (compressed stream refused, not valid)");
-	pr_info("tripwire: network export: kernel_sendmsg %s\n",
+	tw_info("tripwire: network export: kernel_sendmsg %s\n",
 		tw_ksend_armed ? "ARMED" : "NOT ARMED");
-	pr_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (%s)\n",
+	tw_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (%s)\n",
 		tw_ptrace_ret_armed ? "armed" : "NOT ARMED",
 		tw_pvm_ret_armed ? "armed" : "NOT ARMED",
 		block_traces ? "DENIED"
 			     : (deceive ? "poisoned" : "detect only"));
-	pr_info("tripwire: read family: read pread64%s%s%s\n",
+	tw_info("tripwire: read family: read pread64%s%s%s\n",
 		tw_readv_armed ? " readv" : "",
 		tw_preadv_armed ? " preadv" : "",
 		tw_preadv2_armed ? " preadv2" : "");
-	pr_info("tripwire: io_uring read: %s\n",
+	tw_info("tripwire: io_uring read: %s\n",
 		tw_uring_armed ? "refused on a channel file" : "NOT ARMED");
-	pr_info("tripwire: bypass guard (refuse on a bound fd): mmap %s, "
+	tw_info("tripwire: bypass guard (refuse on a bound fd): mmap %s, "
 		"splice %s, sendfile %s, copy_file_range %s\n",
 		tw_mmap_armed ? "armed" : "NOT ARMED",
 		tw_splice_armed ? "armed" : "NOT ARMED",
 		tw_sendfile_armed ? "armed" : "NOT ARMED",
 		tw_copyrange_armed ? "armed" : "NOT ARMED");
-	pr_info("tripwire: export response: %s\n",
+	tw_info("tripwire: export response: %s\n",
 		deceive ? "DECEIVE (confirmed actor, rewritten content)"
 			: "DETECT ONLY (deceive=0)");
-	pr_info("tripwire: filler: %s\n",
+	tw_info("tripwire: filler: %s\n",
 		plausible ? "PLAUSIBLE (zero-preserving decoy)"
 			  : "random bytes");
-	pr_info("tripwire: source scrub: %s\n",
+	tw_info("tripwire: source scrub: %s\n",
 		scrub ? "ON (registered page)" : "OFF");
-	pr_info("tripwire: loaded (detect + resist; memory channels %s)\n",
+	tw_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
+	tw_conceal_live();
 	return 0;
 }
 
@@ -2778,7 +2810,7 @@ static void __exit tw_exit(void)
 			unpin_user_page(page);
 	}
 
-	pr_info("tripwire: unloaded\n");
+	tw_info("tripwire: unloaded\n");
 }
 
 module_init(tw_init);

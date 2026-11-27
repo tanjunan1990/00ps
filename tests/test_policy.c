@@ -412,6 +412,20 @@ static void test_fill_plausible_page(void)
 /* The filler must never emit the sensor's marker: a generated canary in the
  * output would falsely confirm an acquisition and is a louder tell than the
  * entropy it replaces. */
+static void test_fill_never_emits_banner(void)
+{
+	u8 page[TW_FILL_PAGE];
+	size_t p, i, found = 0;
+
+	for (p = 0; p < 2048; p++) {
+		tw_fill_bytes(page, sizeof(page), 0x9000ULL + p);
+		for (i = 0; i + 13 <= sizeof(page); i++)
+			if (!memcmp(page + i, "Linux version", 13))
+				found++;
+	}
+	TW_CHECK(found == 0, "no generated page contains the kernel banner");
+}
+
 static void test_fill_never_emits_a_marker(void)
 {
 	static const u8 marker[TW_CANARY_LEN] = {
@@ -483,6 +497,7 @@ int main(void)
 	test_zero_block_class();
 	test_fill_deterministic_and_varied();
 	test_fill_plausible_page();
+	test_fill_never_emits_banner();
 	test_fill_never_emits_a_marker();
 	test_masked_preserves_zero_map();
 

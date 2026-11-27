@@ -58,7 +58,7 @@ static inline u64 tw_fill_next(u64 *s)
 static const char *const tw_fill_corpus[] = {
 	"systemd", "kworker/0:1", "kthreadd", "swapper/0", "migration/0",
 	"ext4", "EXT4-fs", "xfs", "btrfs", "overlay", "tmpfs", "proc",
-	"Linux version 7.0.0-1014-gcp", "BOOT_IMAGE=/vmlinuz",
+	"BOOT_IMAGE=/vmlinuz",
 	"root=/dev/sda1 ro console=ttyS0", "PREEMPT",
 	"systemd-journal", "systemd-udevd", "NetworkManager", "dbus-daemon",
 	"polkitd", "chronyd", "rsyslogd", "auditd", "cron", "snapd",

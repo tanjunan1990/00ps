@@ -464,6 +464,24 @@ attachment status and its gaps, but only to a caller presenting a secret
 established at load time. Not silently absent; absent unless asked correctly.
 This is proposed, not ratified.
 
+**Which command, and when it is read.** A concealment claim is only as strong as
+the probe form that measured it and the moment that output is read. `lsmod |
+grep -i lime` — the check a LiME-based acquisition actually runs — cannot match a
+differently named module, and the analyst's plain `lsmod` inventory is a different
+question again; a surface must therefore be reported in the form that measured
+it, and a filtered form proves neither visibility nor concealment. Detection at
+triage is also **deferred rather than prevented**: a scripted live-response
+pipeline writes `lsmod` to a file and continues to the capture, so a visible
+module still does not stop the acquisition — it only guarantees later
+attribution. Partial concealment is worse than none: closing the module list
+while the kernel remains tainted 12288 leaves an unexplained out-of-tree taint
+captured *before* LiME loads, which is a stronger signal than a visible module
+and is the reason the all-or-none rule in P-STL-2 is not merely procedural.
+Renaming the module and scrubbing its `modinfo` description is **signature
+reduction, not concealment**; it is declined for this submission because the
+`tripwire:` dmesg records and the host-test assertions key on the name, and it
+would leave the `(OE)` flag and the taint flag untouched. See P-STL-7..P-STL-10.
+
 ### Ground truth and fixtures
 
 Validation requires a controlled collector that bypasses every watched interface,
@@ -572,6 +590,16 @@ Known gaps carried into the design:
     `copy_page()` on older kernels is not hooked, a compressed collector that
     reaches memory some other way still cannot be content-confirmed, and a
     LiME dump that finished before the sensor loaded is not containable.
+
+13. **Concealment cannot be claimed from a filtered probe.** Added 2026-11-27,
+    from the analyst-path research rather than from a measured run. The `lsmod`
+    residual was measured with `lsmod | grep $MOD`, which greps for the sensor's
+    own name; the form a LiME-based acquisition actually runs is `lsmod | grep
+    -i lime`, and the analyst's inventory is plain `lsmod`. Closing one form does
+    not close the others; detection at triage is deferred rather than prevented
+    in a scripted pipeline; and hiding the module list while the taint remains
+    12288 leaves a contradiction rather than removing one. Recorded as
+    P-STL-7..P-STL-10.
 
 ### Acquisition tool internals, verified from source
 

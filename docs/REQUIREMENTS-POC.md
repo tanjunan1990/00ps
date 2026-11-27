@@ -312,12 +312,16 @@ build tree, journal, history, git); `B_OUT` (hypervisor, kdump, DMA, cold boot)
 
 | ID | Requirement | Acceptance | Status |
 |---|---|---|---|
-| P-STL-1 | Each named live surface is closed or recorded as an open residual: `/proc/modules`, `/sys/module`, `dmesg`, taint, kallsyms, kprobes, `/proc/vmallocinfo`, 6.4+ layout | probe output equals the control (sensor unloaded) for closed surfaces; open surfaces listed | **PARTIAL** — open: `lsmod`, `/proc/modules`, `/sys/module`, `dmesg`, taint 12288, kallsyms, kprobes; not observed: `/proc/vmallocinfo`; closed: process/thread (P-STL-6). See `results/2026-11-27-stealth-surfaces/` |
-| P-STL-2 | All-or-none: if any ordinary live surface is open, the build is declared visible; no concealment claim | gate checklist; report states the decision | **PARTIAL** — build declared visible in the 27 Nov probe (open surfaces above); report statement pending |
-| P-STL-3 | Concealed build remains stable/unloadable | 10 load/unload cycles; no oops; `rmmod` works or the limitation is recorded | NOT TESTED |
-| P-STL-4 | Stealth measured per bundle, not asserted | per-probe P_d, 10 runs, control-relative, interleaved, cache dropped; S(B) matrix | **PARTIAL** — S0 baseline + P-STL-6 probe; no 10-run S(B) matrix yet |
-| P-STL-5 | Residual honesty | report lists `B_OUT=0`, `/proc/kcore`, taint, off-host copies, kernel-version coupling; no "undetectable" | **PARTIAL** — residual list in `STEALTH-RESEARCH.md`; report statement pending |
-| P-STL-6 | No persistent userspace process or kernel thread attributable to the sensor; the only transients are the `insmod`/`rmmod` loader and the load-time udev worker | `ps -ef`, `ps -eLf`, `pgrep -a` diff against the control (sensor unloaded) is empty in the steady state; no kthread/workqueue/daemon; test helper and transient workers excluded by name | **MET** — `ps`, `ps -eLf`, `pgrep` unchanged; raw diff only probe noise, kworker renames, load-time udev worker. See `results/2026-11-27-stealth-surfaces/` |
+| P-STL-1 | Each named live surface is closed or recorded as an open residual: `/proc/modules`, `/sys/module`, `dmesg`, taint, kallsyms, kprobes, `/proc/vmallocinfo`, 6.4+ layout | probe output equals the control (sensor unloaded) for closed surfaces; open surfaces listed | **PARTIAL** — closed: `/proc/modules`, `/sys/module`, the module's own dmesg/records, process/thread; open: kernel loader dmesg (name + taint), kallsyms (`tw_init`), kprobes, taint 12288; not observed: `/proc/vmallocinfo`. See `results/2026-11-27-stealth-conceal/` |
+| P-STL-2 | All-or-none: if any ordinary live surface is open, the build is declared visible; no concealment claim | gate checklist; report states the decision | **PARTIAL** — the concealed build is still declared visible (kernel loader messages, kallsyms, kprobes, taint 12288); report statement pending |
+| P-STL-3 | Concealed build remains stable/unloadable | 10 load/unload cycles; no oops; `rmmod` works or the limitation is recorded | **NOT TESTED** — the concealed build cannot `rmmod`; a reboot is required; 10-cycle test pending |
+| P-STL-4 | Stealth measured per bundle, not asserted | per-probe P_d, 10 runs, control-relative, interleaved, cache dropped; S(B) matrix | **PARTIAL** — S0 + P-STL-6 + the S1.1 conceal probe; no 10-run S(B) matrix |
+| P-STL-5 | Residual honesty | report lists `B_OUT=0`, `/proc/kcore`, taint, off-host copies, kernel-version coupling; no "undetectable" | **PARTIAL** — residual list in `STEALTH-RESEARCH.md` and the S1.1 result; report statement pending |
+| P-STL-6 | No persistent userspace process or kernel thread attributable to the sensor; the only transients are the `insmod`/`rmmod` loader and the load-time udev worker | `ps -ef` and `pgrep -a` diff against the control (sensor unloaded) is empty; `ps -eLf` diff is empty or explained by normal thread-pool churn; no persistent thread attributable to the sensor; test helper and transient workers excluded by name | **MET** — `ps`, `pgrep` unchanged; `ps -eLf` only a polkitd pool worker (normal churn); raw diff otherwise probe noise and load-time udev worker. See `results/2026-11-27-stealth-surfaces/` and `results/2026-11-27-stealth-conceal/` |
+| P-STL-7 | The `lsmod` residual is recorded in the three forms an analyst actually runs, not only a name-targeted grep: unfiltered inventory (`lsmod`, `/proc/modules`), the acquisition-module check (`lsmod` filtered by `grep -i lime` or `avml`), and a name-targeted grep | probe records all three per snapshot; the acquisition-module form is recorded as **not a detection** of the sensor; no claim rests on the name-targeted form alone | **MET** — all three forms captured in the 27 Nov conceal run: unfiltered inventory has no `tripwire_lkm`; the acquisition-module form does not detect it; the name-targeted form is empty. See `results/2026-11-27-stealth-conceal/` |
+| P-STL-8 | Detection timing is reported, not assumed: each bundle states whether the probe output is reviewed **before** the capture executes, and a visible surface is never described as preventing acquisition | report carries a per-bundle timing statement (prevented / deferred / post-hoc); no "stops", "blocks" or "prevents" claim for a surface the analyst reads afterwards | NOT TESTED |
+| P-STL-9 | Partial concealment is recorded as *more* detectable than the visible build, not less: closing the module list while taint remains 12288 leaves an unexplained out-of-tree taint captured at triage, before LiME loads | report names the taint-without-module contradiction as the P-STL-2 rationale; a concealed build is never described as an improvement on this surface | **PARTIAL** — the 27 Nov conceal result names the taint-without-module contradiction; report statement pending |
+| P-STL-10 | Signature reduction is distinct from concealment and is decided explicitly, not left implicit: neutral module/parameter names, a non-self-describing `modinfo` description and no load-time canary would pass only the acquisition-module grep, while the `(OE)` flag and taint 12288 remain | decision recorded (ship / decline) with the residual named; never labelled concealment | **DECLINED for this submission** — the recorded `tripwire:` dmesg greps across `results/` and `tests/host/*.sh`, and the runbook, key on the module name, so a rename would invalidate the evidence corpus for a gain limited to one filtered command form; recorded as a post-submission option |
 
 **Harness.** The 12-probe baseline in
 [`results/2026-11-27-stealth-baseline/`](../results/2026-11-27-stealth-baseline/result.md)
@@ -326,6 +330,16 @@ are in [`STEALTH-RESEARCH.md`](STEALTH-RESEARCH.md). The P-STL-1/P-STL-6 probe i
 `tests/host/stealth_probe.sh`: it captures the control and loaded snapshots,
 diffs the process/thread lists, and records the named surfaces (including
 `/proc/vmallocinfo`).
+
+**Probe form (P-STL-7).** A surface is not "open" or "closed" without the
+command that measured it, so the form is part of the result. `lsmod | grep $MOD`
+finds the sensor only because it greps for the sensor's own name; the command a
+LiME-based acquisition actually runs is `lsmod | grep -i lime`, which cannot
+match a differently named module; and neither is the analyst's plain inventory
+`lsmod`. The unfiltered form is the residual, the acquisition-module form is a
+non-detection, and the name-targeted form is a probe artefact rather than an
+analyst capability. The probe records all three so the report cannot quote a
+filtered form as evidence of either visibility or concealment.
 
 ### 5.8 Dump legitimacy — **fourth work item (D4)**
 
@@ -461,3 +475,5 @@ it constrains what those may claim for this phase.
 | 27 Nov | **D4:** stealth + dump legitimacy in scope, measured, all-or-none; O9 split (persistence + residual out); new §5.7/5.8; S0 baseline recorded (11/12 probes expose); S1–S5 gates. |
 | 27 Nov | Gap fixes: P-STL-1 names `/proc/vmallocinfo`; P-STL-6 no process/thread footprint; `tests/host/stealth_probe.sh`; long-form vector list adds the process list. |
 | 27 Nov | P-STL-6 probe verified: `ps`/`ps -eLf`/`pgrep` unchanged; main surfaces still open; `/proc/vmallocinfo` not observed; visible build declared. See `results/2026-11-27-stealth-surfaces/`. |
+| 27 Nov | Analyst-path gap fixes: P-STL-7 probe form (unfiltered / acquisition-module / name-targeted `lsmod`; acquisition-module check added to `stealth_probe.sh`), P-STL-8 detection timing (deferred ≠ prevented), P-STL-9 partial concealment is an anomaly (taint-without-module contradiction), P-STL-10 signature reduction decided — declined, module name keys the evidence corpus. |
+| 27 Nov | S1.1 concealment: `conceal=1` hides `/proc/modules`, `/sys/module`, the module's own dmesg/records and process/thread; kernel loader messages, kallsyms, kprobes and taint 12288 remain; all-or-none declares visible. See `results/2026-11-27-stealth-conceal/`. |
