@@ -430,7 +430,16 @@ not resistance to a stronger kernel.
 
 ### Concealment
 
-Requested posture: **fully concealed**. The sensor must not be discoverable
+**Status (27 Nov 2026): in scope for the stealth phase, measured, all-or-none
+(D4 in `REQUIREMENTS-POC.md`).** The provisional P4 no-go (2026-11-16) is
+superseded. The goal is a measured S(B) matrix for `B_UNPRIV`, `B_ROOT`,
+`B_IMAGE`, `B_DISK` on `7.0.0-1014-gcp`, with `B_OUT = 0` (hypervisor, kdump,
+DMA, cold boot), `/proc/kcore` readable to root, and L3/off-host copies not
+claimed. If the ordinary live surfaces are not all closed, the visible build
+ships and the residual is reported.
+
+Requested posture (overall): **fully concealed**; the phase claims only the
+measured subset above and states the residual. The sensor must not be discoverable
 through the ordinary inspection surfaces an examiner would use. This is a
 deliberate design requirement. It is also the one part of the project that the
 2026-09-23 scope clarification above declined to specify, so it is recorded here
@@ -440,8 +449,12 @@ Concealment is a spectrum, and the design must enumerate which inspection vector
 are closed and which remain open. Candidates include `/proc/modules` and
 `lsmod`, the `/sys/module/` tree, `dmesg` and `/dev/kmsg`, `/proc/kallsyms`,
 `/sys/kernel/debug/kprobes/list` — which lists registered kprobes, including the
-sensor's own — `/proc/vmallocinfo`, and the kernel taint flag. Unclosed vectors
-are recorded as gaps, consistent with the reporting requirement above.
+sensor's own — `/proc/vmallocinfo`, the process list (`ps`, `pgrep`, `ps -eLf`)
+and kernel threads, and the kernel taint flag. The sensor ships **no persistent
+process or kernel thread** (P-STL-6); the process-list probe is a negative check
+against a control, and the transient `insmod`/`rmmod` loader is recorded as a
+residual. Unclosed vectors are recorded as gaps, consistent with the reporting
+requirement above.
 
 This conflicts with the requirement that missing probes and unavailable
 monitoring be reported rather than silently absent: a concealed sensor that

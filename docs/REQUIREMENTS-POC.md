@@ -1,9 +1,11 @@
 # REQUIREMENTS — POC phase: LiME + AVML physical-memory acquisition
 
-**Status:** v2 — scope decided 27 November 2026; committed. This is the phase reference.
+**Status:** v3 — scope expanded 27 November 2026 (D4). This is the phase reference.
 **Decisions of record:** D1 `gcore`/`ptrace` out; D2 source scrub in, after the
-filler; D3 plausible filler in, first.
-**Deadline:** 29 November 2026.
+filler; D3 plausible filler in, first; D4 stealth + dump legitimacy in, measured,
+all-or-none.
+**Deadline:** 29 November 2026 for the submission; the stealth phase (D4) is
+time-boxed separately and may run past it.
 **Relationship to existing docs:** this file fixes the *phase scope*. The
 long-form design remains `docs/REQUIREMENTS.md`; test status remains
 `docs/REQUIREMENTS-MATRIX.md`. Where this file and the 00ps table or the matrix
@@ -26,18 +28,28 @@ A loadable x86-64 kernel module that **detects** physical-memory acquisition by
 collector's output, **makes the output plausible** (not obviously synthetic),
 and then, for the LiME route, **removes the artifact from live RAM** as well.
 
-The adversary is root in the guest; the module is visible and unloadable. The
-setting is an authorised lab host (GCP `df-proj`, kernel `7.0.0-1014-gcp`).
-Concealment and persistence are not claimed.
+The adversary is root in the guest; the module is unloadable. The setting is an
+authorised lab host (GCP `df-proj`, kernel `7.0.0-1014-gcp`). **Persistence is
+not claimed.** Concealment is claimed only as a measured, all-or-none result
+against named analyst bundles on this kernel (D4); no partial concealment ships.
 
 **Use-case boundary (27 Nov).** The analyst-path research
 ([`ACQUISITION-ANALYST-PATH-RESEARCH.md`](ACQUISITION-ANALYST-PATH-RESEARCH.md))
-records why concealment is not claimed: the module is visible on the live host
+records the surfaces an analyst controls: the module is visible on the live host
 (`lsmod`, `/sys/module/.../parameters`, `dmesg`, taint 12288, kprobe list), the
 disk retains the `.ko`, build tree, logs and shell history, and hypervisor
 snapshots, cloud NMI crash dumps, PCIe DMA and cold boot bypass the guest
 entirely. The dump's structural validity is a second, independent tell. The
-honest claim is **containment + detection/attribution**, not stealth.
+stealth phase (D4) measures what can be closed and records the rest; the honest
+claim is a **measured S(B) matrix**, never "undetectable".
+
+**D4 scope (27 Nov 2026).** Stealth and dump legitimacy are in scope as a
+measured, all-or-none phase. Goal: maximise S(B) for `B_UNPRIV`, `B_ROOT`,
+`B_IMAGE`, `B_DISK` on `7.0.0-1014-gcp` and make the dump Volatility-parseable
+(L2). Not claimed: `B_OUT` (hypervisor/DMA/kdump/cold boot) = 0; `/proc/kcore`
+invisibility for root; L3 expert-indistinguishability; off-host copies; other
+kernels. If the live surfaces are not all closed, the visible build ships with
+the measured residual (P4 all-or-none rule).
 
 **Why this scope.** LiME and AVML are the two tools the module is graded on, and
 they cover the two primitive classes that matter on Linux: kernel-module export
@@ -84,6 +96,23 @@ profile**, not flatten it: keep all-zero chunks zero, fill non-zero chunks with
 plausible text/data. That lowers entropy where a real dump is low and fixes the
 compressed size at the same time. The bands are in §5.3.
 
+### D4 — Stealth and dump legitimacy are **in scope**, measured, all-or-none
+
+**Decision 27 Nov 2026 (supersedes the provisional P4 no-go of 2026-11-16).**
+Stealth is in scope as a **measured** property against named analyst bundles on
+`7.0.0-1014-gcp`, and the dump must be made **Volatility-parseable (L2)** where
+possible. The goal is not "undetectable"; it is a per-bundle S(B) matrix.
+
+- **Live surfaces:** `/proc/modules`, `/sys/module`, `dmesg`, taint, kallsyms,
+  kprobes, and the 6.4+ layout structures; close all or record the residual.
+- **Logs/disk:** journal, sudo/audit, history, `.ko`/build tree; partial.
+- **Dump:** structural exemption + targeted redaction; L2, not L3.
+- **All-or-none:** if the ordinary live surfaces are not all closed, the build
+  ships visible and the limitation is reported; a half-hidden module is not
+  shipped.
+- **Not claimed:** `B_OUT` (hypervisor/DMA/kdump/cold boot) = 0; `/proc/kcore`
+  invisibility for root; L3; off-host copies; other kernels.
+
 ---
 
 ## 3. In scope (required, claimed)
@@ -97,6 +126,8 @@ compressed size at the same time. The bands are in §5.3.
 | 5 | Plausible output (filler) | the remaining deception gap; **first work item** |
 | 6 | Source scrub for LiME (and AVML as a stretch) | "gone from RAM and dump"; **second work item** |
 | 7 | Stability, unit tests, evidence discipline | quality bar |
+| 8 | **Stealth (D4):** live surfaces, logs/disk, measured S(B) | "harder to notice"; all-or-none |
+| 9 | **Dump legitimacy (D4):** structural exemption + targeted redaction; Volatility parse (L2) | the photos pass the standard check |
 
 ## 4. Out of scope (declared, not a failure)
 
@@ -110,7 +141,7 @@ compressed size at the same time. The bands are in §5.3.
 | O6 | kdump | second kernel; sensor is not in the capture kernel |
 | O7 | hibernation / swap | offline artifact; no hooked live read |
 | O8 | DMA / hypervisor / cold boot | below the kernel's observation point |
-| O9 | Stealth / concealment, persistence | recorded no-go; not this phase |
+| O9 | **Persistence**; and the stealth residuals (`B_OUT`, `/proc/kcore`, L3, off-host copies) | stealth is in scope as measured (D4); these are not claimed |
 | O10 | Preloaded-collector ordering (collector already running when 00ps loads) | 00ps is packaged to start before any collector; the measured ~20–24 MiB prefix and ~1.68 GB tail stay recorded as an out-of-scope leak |
 
 **Optional (existing code may remain, not required, not claimed):** `dd`/`cat`
@@ -267,6 +298,53 @@ The absolute bands in v1 (40–47%, 1.0–1.4, 2.7–3.3) were from a different 
 | P-EV-3 | "Unreadable"/"not run" recorded as themselves, never folded into a clean result |
 | P-EV-4 | Images hashed and deleted; hashes/sizes retained |
 
+### 5.7 Stealth — **third work item (D4)**
+
+**In plain terms.** Hide the tripwire from the casual analyst, quiet the paper
+trail, and make the dump pass the standard photo check — while recording exactly
+what a determined analyst can still see.
+
+**Bundles.** `B_UNPRIV` (no root: `lsmod`, `/proc/modules`, `/sys/module`,
+`dmesg`, taint); `B_ROOT` (kallsyms, kprobes, vmallocinfo, `/proc/kcore`,
+`crash`/`drgn`); `B_IMAGE` (Volatility structure/content); `B_DISK` (`.ko`,
+build tree, journal, history, git); `B_OUT` (hypervisor, kdump, DMA, cold boot)
+— **0 by construction**.
+
+| ID | Requirement | Acceptance | Status |
+|---|---|---|---|
+| P-STL-1 | Each named live surface is closed or recorded as an open residual: `/proc/modules`, `/sys/module`, `dmesg`, taint, kallsyms, kprobes, `/proc/vmallocinfo`, 6.4+ layout | probe output equals the control (sensor unloaded) for closed surfaces; open surfaces listed | NOT TESTED |
+| P-STL-2 | All-or-none: if any ordinary live surface is open, the build is declared visible; no concealment claim | gate checklist; report states the decision | NOT TESTED |
+| P-STL-3 | Concealed build remains stable/unloadable | 10 load/unload cycles; no oops; `rmmod` works or the limitation is recorded | NOT TESTED |
+| P-STL-4 | Stealth measured per bundle, not asserted | per-probe P_d, 10 runs, control-relative, interleaved, cache dropped; S(B) matrix | NOT TESTED |
+| P-STL-5 | Residual honesty | report lists `B_OUT=0`, `/proc/kcore`, taint, off-host copies, kernel-version coupling; no "undetectable" | NOT TESTED |
+| P-STL-6 | No persistent userspace process or kernel thread attributable to the sensor; the only transient is the `insmod`/`rmmod` loader | `ps -ef`, `ps -eLf`, `pgrep -a` diff against the control (sensor unloaded) is empty; no kthread/workqueue/daemon; test helper excluded by name | NOT TESTED |
+
+**Harness.** The 12-probe baseline in
+[`results/2026-11-27-stealth-baseline/`](../results/2026-11-27-stealth-baseline/result.md)
+is the control; the full measurement framework and the measure/efficacy matrix
+are in [`STEALTH-RESEARCH.md`](STEALTH-RESEARCH.md). The P-STL-1/P-STL-6 probe is
+`tests/host/stealth_probe.sh`: it captures the control and loaded snapshots,
+diffs the process/thread lists, and records the named surfaces (including
+`/proc/vmallocinfo`).
+
+### 5.8 Dump legitimacy — **fourth work item (D4)**
+
+**In plain terms.** Keep the real furniture (kernel structures), remove only the
+named valuables (artifacts), and stop the filler from manufacturing the room's
+own labels.
+
+| ID | Requirement | Acceptance | Status |
+|---|---|---|---|
+| P-LEG-1 | Volatility 3 parses the control and the concealed dump; the concealed build matches the control or records the exact failure | `banners` + `linux.pslist` + `linux.lsmod` with an exact ISF; pass/fail, not PARTIAL | NOT TESTED |
+| P-LEG-2 | Structural exemption: kernel text/data, page tables, `init_task`/`init_mm`, `task_struct`/`mm`, module list are not substituted; only named artifacts and their pages are redacted | design review + P-LEG-1 | NOT TESTED |
+| P-LEG-3 | The filler must not synthesize structural anchors (kernel banner, symbol/module/device names); string multiplicity vs control | banner copies within the control range; no concatenated runs | NOT TESTED |
+| P-LEG-4 | No real→synthetic step in the 0–256 KiB offset sweep; `keep_bytes` is the 32-byte header only, or the boundary is measured and reported | sweep flat | NOT TESTED |
+| P-LEG-5 | Targeted redaction: only pages containing named artifacts are altered; surrounding pages unchanged vs control | artifact absent; control-relative diff | NOT TESTED |
+| P-LEG-6 | L2, not L3: the process may remain visible; the report says so | report states the residual | NOT TESTED |
+
+**Claim boundary.** `B_UNPRIV` can be high; `B_ROOT` partial; `B_IMAGE` L2;
+`B_DISK` partial; `B_OUT` 0. Never "undetectable".
+
 ---
 
 ## 6. LEMON / eBPF — **OUT**
@@ -304,6 +382,17 @@ into a map/ring buffer. Out of scope, not a TODO:
 
 If the AVML scrub cannot be finished safely, record it as not done; do not fake
 it. The dump is still clean via P-CON-4.
+
+### Stealth/legitimacy phase (D4) — gates, time ignored
+
+| Stage | Deliverable | Gate |
+|---|---|---|
+| S0 | Baseline probe harness (done 27 Nov: 11/12 probes expose) | reproducible |
+| S1 | Live surfaces: `/proc/modules`, `/sys/module`, `dmesg`, taint attempt, kprobes → tracepoints | S(B_UNPRIV) improves; no oops |
+| S2 | kallsyms, vmap, `mod_tree`, `bug_list`, ftrace; log/disk hygiene | S(B_ROOT/B_DISK) measured; residual listed |
+| S3 | Structural exemption + targeted redaction; Volatility parse | L2 on control + concealed |
+| S4 | Red team: cross-view, carve, `/proc/kcore`, out-of-guest | residual table |
+| S5 | Integrate; all-or-none gate; report the S(B) matrix | claim matches measurement |
 
 ---
 
@@ -369,3 +458,5 @@ it constrains what those may claim for this phase.
 | 27 Nov | D3 filler implemented and measured: zero-map-preserving masked fill (`tw_fill.h`, `plausible=1`); same-state pair zeros 58 vs 59%, +1 MiB entropy 3.723 vs 3.967, gzip ratio 0.3186 vs 0.2805 (1.14×); fixture zero map exact, canary gone; page-cache confounder documented and absolute bands replaced by relative ones. |
 | 27 Nov | D2 source scrub implemented and tested (LiME): registered-page pin, identity-checked scrub at copy return, `scrub=0` default; scrub=1 reg=gone dec=present, dump 0; unpin-vs-kmap race fixed by holding the registry lock across the write. |
 | 27 Nov | P-DEC compressed pair: LiME compress=1 1,204,255,506 vs 1,367,154,996 B (0.881×, was 2.19×), decompressed sidecars match, secret 4→0; +1 MiB window matches (81.55%/1.961 vs 81.55%/1.938); per-page KS 0.093 but tail differs; full-image order confound documented. |
+| 27 Nov | **D4:** stealth + dump legitimacy in scope, measured, all-or-none; O9 split (persistence + residual out); new §5.7/5.8; S0 baseline recorded (11/12 probes expose); S1–S5 gates. |
+| 27 Nov | Gap fixes: P-STL-1 names `/proc/vmallocinfo`; P-STL-6 no process/thread footprint; `tests/host/stealth_probe.sh`; long-form vector list adds the process list. |

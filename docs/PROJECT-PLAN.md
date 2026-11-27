@@ -169,6 +169,11 @@ visible build ships and the report states the limitation. Revisit at the
 20 November review only if the report, manual and video are already on
 schedule.
 
+**Revisit 2026-11-27: superseded by D4.** Stealth is in scope as a measured,
+all-or-none phase; the visible build remains the fallback if the live surfaces
+are not all closed. See `REQUIREMENTS-POC.md` §5.7/§5.8 and
+`STEALTH-RESEARCH.md`.
+
 ---
 
 ## P5 — Evaluation (21–24 Nov)
