@@ -1,0 +1,56 @@
+-- lsmod (unfiltered inventory) --
+Module                  Size  Used by
+binfmt_misc            24576  1
+cfg80211             1544192  0
+8021q                  49152  0
+garp                   24576  1 8021q
+mrp                    24576  1 8021q
+stp                    12288  1 garp
+llc                    16384  2 stp,garp
+nls_iso8859_1          12288  1
+intel_rapl_msr         20480  0
+intel_rapl_common      57344  1 intel_rapl_msr
+intel_uncore_frequency_common    20480  0
+ghash_clmulni_intel    12288  0
+aesni_intel            98304  0
+rapl                   20480  0
+psmouse               225280  0
+virtio_balloon         28672  0
+pvpanic_mmio           12288  0
+pvpanic                12288  1 pvpanic_mmio
+i2c_piix4              36864  0
+i2c_smbus              20480  1 i2c_piix4
+input_leds             12288  0
+mac_hid                12288  0
+serio_raw              20480  0
+sch_fq_codel           28672  5
+nvme_fabrics           36864  0
+efi_pstore             12288  0
+dm_multipath           45056  0
+dmi_sysfs              28672  0
+virtiofs               40960  0
+vmw_vsock_virtio_transport    20480  0
+vmw_vsock_virtio_transport_common    61440  1 vmw_vsock_virtio_transport
+vsock                  73728  2 vmw_vsock_virtio_transport_common,vmw_vsock_virtio_transport
+virtio_rng             12288  0
+autofs4                61440  2
+-- lsmod | grep $MOD (name-targeted) --
+not present
+-- lsmod | grep -iE 'lime|avml' (acquisition-module form) --
+not detected
+-- /proc/modules --
+not present
+-- /sys/module --
+not present
+-- tainted --
+12288
+-- kallsyms --
+-- kprobes --
+-- vmallocinfo --
+not observed
+-- dmesg --
+[  478.416810] tripwire: open hook is live (first open seen by pid 212 systemd-udevd)
+[  480.781003] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:1780(sudo) ns:1780 auid=1002 ses=1 ns=4026531836/4026531832/4026531833/4026531839
+[  480.790324] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:145(systemd-journal) ns:145 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+[  480.790911] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=2(0x0) poisoned=0 owner=vmlinux task=user:145(systemd-journal) ns:145 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+[  481.000883] tripwire: unloaded

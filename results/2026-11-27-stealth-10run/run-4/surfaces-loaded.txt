@@ -1,0 +1,76 @@
+-- lsmod (unfiltered inventory) --
+Module                  Size  Used by
+tripwire_lkm           90112  0
+binfmt_misc            24576  1
+cfg80211             1544192  0
+8021q                  49152  0
+garp                   24576  1 8021q
+mrp                    24576  1 8021q
+stp                    12288  1 garp
+llc                    16384  2 stp,garp
+nls_iso8859_1          12288  1
+intel_rapl_msr         20480  0
+intel_rapl_common      57344  1 intel_rapl_msr
+intel_uncore_frequency_common    20480  0
+ghash_clmulni_intel    12288  0
+aesni_intel            98304  0
+rapl                   20480  0
+psmouse               225280  0
+virtio_balloon         28672  0
+pvpanic_mmio           12288  0
+pvpanic                12288  1 pvpanic_mmio
+i2c_piix4              36864  0
+i2c_smbus              20480  1 i2c_piix4
+input_leds             12288  0
+mac_hid                12288  0
+serio_raw              20480  0
+sch_fq_codel           28672  5
+nvme_fabrics           36864  0
+efi_pstore             12288  0
+dm_multipath           45056  0
+dmi_sysfs              28672  0
+virtiofs               40960  0
+vmw_vsock_virtio_transport    20480  0
+vmw_vsock_virtio_transport_common    61440  1 vmw_vsock_virtio_transport
+vsock                  73728  2 vmw_vsock_virtio_transport_common,vmw_vsock_virtio_transport
+virtio_rng             12288  0
+autofs4                61440  2
+-- lsmod | grep $MOD (name-targeted) --
+tripwire_lkm           90112  0
+-- lsmod | grep -iE 'lime|avml' (acquisition-module form) --
+not detected
+-- /proc/modules --
+tripwire_lkm 90112 0 - Live 0xffffffffc053e000 (OE)
+-- /sys/module --
+block_modules
+block_traces
+conceal
+deceive
+junk_random
+keep_bytes
+loud
+plausible
+poison
+scrub
+scrub_register
+-- tainted --
+12288
+-- kallsyms --
+ffffffffc053e010 t tw_scrub_register_get	[tripwire_lkm]
+ffffffffc053e040 t poison_bump	[tripwire_lkm]
+ffffffffc03b7c50 b poison_lock	[tripwire_lkm]
+ffffffffc03b8260 b poisons	[tripwire_lkm]
+ffffffffc053e100 t tw_context_add	[tripwire_lkm]
+-- kprobes --
+ffffffff9d7f4330  k  kernel_sendmsg+0x0    [FTRACE]
+ffffffff9cced460  k  kernel_write+0x0    [FTRACE]
+ffffffff9db61850  r  copy_mc_to_kernel+0x0    [FTRACE]
+ffffffff9c96ce30  k  do_init_module+0x0    [FTRACE]
+-- vmallocinfo --
+not observed
+-- dmesg --
+[  469.056780] tripwire: export response: DECEIVE (confirmed actor, rewritten content)
+[  469.056783] tripwire: filler: PLAUSIBLE (zero-preserving decoy)
+[  469.056785] tripwire: source scrub: OFF
+[  469.056787] tripwire: loaded (detect + resist; memory channels POISONED (junk reads))
+[  469.056973] tripwire: open hook is live (first open seen by pid 212 systemd-udevd)

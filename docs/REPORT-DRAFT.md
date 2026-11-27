@@ -638,6 +638,34 @@ an investigation one is not party to.
 
 ---
 
+### 7.x Stealth posture (measured; no stealth claim)
+
+The stealth phase is a recorded, all-or-none measurement, not a delivered
+concealment. The visible build leaves every named live surface open: the module
+appears in the unfiltered `lsmod` inventory and `/proc/modules`, its sysfs
+parameters are present, and its own `dmesg`/records name it. The kernel's loader
+also prints `tripwire_lkm: loading out-of-tree module taints kernel`, and the
+taint is 12288. The 10-run visible matrix found `ps`/`pgrep` unchanged in 10/10
+runs (P-STL-6); the six open surfaces were detected in 10/10.
+
+The opt-in `conceal=1` build closes the module list, `/sys/module`, the module's
+own dmesg/records and the process/thread surface. It does **not** close the
+kernel's loader messages, `/proc/kallsyms` (`tw_init`), the kprobe list or the
+permanent taint 12288. The all-or-none gate therefore declares the build
+**visible**; no concealment claim is made.
+
+Detection timing (P-STL-8): a scripted live-response pipeline reads
+`lsmod`/`dmesg` and continues to the capture, so a visible surface **defers**
+detection to triage; it does not prevent the acquisition. Partial concealment is
+worse than the visible build (P-STL-9): hiding the module list while the taint
+remains leaves an unexplained out-of-tree module at triage.
+
+Residuals (P-STL-5): `B_OUT = 0` (hypervisor, kdump, DMA, cold boot);
+`/proc/kcore` remains readable to root; the taint and the kernel's own loader
+messages are not suppressible by the module; off-host logs and the build record
+remain; kernel-version coupling. The claim is **containment + attribution**, not
+stealth.
+
 ### 8. Conclusion
 
 This paper presented a kernel-level approach to preventing successful volatile
