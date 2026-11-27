@@ -30,6 +30,15 @@ The adversary is root in the guest; the module is visible and unloadable. The
 setting is an authorised lab host (GCP `df-proj`, kernel `7.0.0-1014-gcp`).
 Concealment and persistence are not claimed.
 
+**Use-case boundary (27 Nov).** The analyst-path research
+([`ACQUISITION-ANALYST-PATH-RESEARCH.md`](ACQUISITION-ANALYST-PATH-RESEARCH.md))
+records why concealment is not claimed: the module is visible on the live host
+(`lsmod`, `/sys/module/.../parameters`, `dmesg`, taint 12288, kprobe list), the
+disk retains the `.ko`, build tree, logs and shell history, and hypervisor
+snapshots, cloud NMI crash dumps, PCIe DMA and cold boot bypass the guest
+entirely. The dump's structural validity is a second, independent tell. The
+honest claim is **containment + detection/attribution**, not stealth.
+
 **Why this scope.** LiME and AVML are the two tools the module is graded on, and
 they cover the two primitive classes that matter on Linux: kernel-module export
 (LiME) and userspace `/proc/kcore` read (AVML). Narrowing to these two is what
