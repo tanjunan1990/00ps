@@ -317,7 +317,7 @@ build tree, journal, history, git); `B_OUT` (hypervisor, kdump, DMA, cold boot)
 | P-STL-3 | Concealed build remains stable/unloadable | 10 load/unload cycles; no oops; `rmmod` works or the limitation is recorded | NOT TESTED |
 | P-STL-4 | Stealth measured per bundle, not asserted | per-probe P_d, 10 runs, control-relative, interleaved, cache dropped; S(B) matrix | NOT TESTED |
 | P-STL-5 | Residual honesty | report lists `B_OUT=0`, `/proc/kcore`, taint, off-host copies, kernel-version coupling; no "undetectable" | NOT TESTED |
-| P-STL-6 | No persistent userspace process or kernel thread attributable to the sensor; the only transient is the `insmod`/`rmmod` loader | `ps -ef`, `ps -eLf`, `pgrep -a` diff against the control (sensor unloaded) is empty; no kthread/workqueue/daemon; test helper excluded by name | NOT TESTED |
+| P-STL-6 | No persistent userspace process or kernel thread attributable to the sensor; the only transients are the `insmod`/`rmmod` loader and the load-time udev worker | `ps -ef`, `ps -eLf`, `pgrep -a` diff against the control (sensor unloaded) is empty in the steady state; no kthread/workqueue/daemon; test helper and transient workers excluded by name | NOT TESTED |
 
 **Harness.** The 12-probe baseline in
 [`results/2026-11-27-stealth-baseline/`](../results/2026-11-27-stealth-baseline/result.md)

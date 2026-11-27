@@ -452,8 +452,8 @@ are closed and which remain open. Candidates include `/proc/modules` and
 sensor's own — `/proc/vmallocinfo`, the process list (`ps`, `pgrep`, `ps -eLf`)
 and kernel threads, and the kernel taint flag. The sensor ships **no persistent
 process or kernel thread** (P-STL-6); the process-list probe is a negative check
-against a control, and the transient `insmod`/`rmmod` loader is recorded as a
-residual. Unclosed vectors are recorded as gaps, consistent with the reporting
+against a control, and the transient `insmod`/`rmmod` loader and the load-time
+udev worker are recorded as residuals. Unclosed vectors are recorded as gaps, consistent with the reporting
 requirement above.
 
 This conflicts with the requirement that missing probes and unavailable
