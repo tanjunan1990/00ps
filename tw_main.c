@@ -417,6 +417,51 @@ static size_t tw_redact_copy(const void *src, void *dst, size_t good)
 	return len;
 }
 
+/* Fill every whole occurrence of the marker in a copied page.
+ *
+ * tw_redact_copy() above answers "is this a page I planted into".  That is
+ * not the same question as "does this copy carry the marker".  The marker
+ * also sits in the module's own .bss (tw_can.magic), and transiently in a
+ * scan buffer on the exporting task's kernel stack (tw_copy_return()'s
+ * `stack`), and a collector copies both as ordinary System RAM frames.
+ * When the content signal confirms one of those copies the identity set
+ * does not recognise it, and the copy is confirmed and passed through --
+ * the exact shape of the confirmed=1 poisoned=0 record.
+ *
+ * So the response is derived from the same evidence as the confirmation:
+ * every whole marker in the copy is replaced, and nothing else.  This is
+ * called for every page-sized copy in redact mode, not only for a page the
+ * scan confirmed and not from inside the copy_hit-gated scan block: the
+ * .bss frame and the stack page can be met after the first canary hit, when
+ * the scan above has stopped running.
+ *
+ * A marker split across two frames is whole in neither copy, so neither the
+ * confirmation nor this pass can see it.  Reads dst directly: the
+ * destination of a completed copy_mc_to_kernel() is kernel memory by
+ * construction, and tw_redact_copy() above already writes it the same way.
+ */
+static size_t tw_redact_marker(void *buf, size_t good)
+{
+	u8 *p = buf;
+	size_t i = 0, n = 0;
+
+	if (!p || good < TW_CANARY_LEN)
+		return 0;
+
+	while (i + TW_CANARY_LEN <= good) {
+		if (p[i] != tw_can.magic[0] ||
+		    !tw_memcmp_eq(p + i, tw_can.magic, TW_CANARY_LEN)) {
+			i++;
+			continue;
+		}
+		tw_fill_masked(p + i, p + i, TW_CANARY_LEN,
+			       tw_fill_seed_next());
+		n += TW_CANARY_LEN;
+		i += TW_CANARY_LEN;
+	}
+	return n;
+}
+
 
 /* Resolve an fd to its struct file and PIN it.
  *
@@ -2173,6 +2218,13 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 		 * actor-marking gate.  A registered secret page must be redacted
 		 * even when it is copied before the first canary page is seen. */
 		poisoned = tw_redact_copy(args->src, args->dst, good);
+		/* And by content, so a copy the identity set does not
+		 * recognise is still redacted when it carries the marker.
+		 * This must stay outside the scan block above: after the
+		 * first hit the scan is skipped, and the .bss frame and the
+		 * scan buffer's own stack page are exactly the carriers it
+		 * would then miss. */
+		poisoned += tw_redact_marker(args->dst, good);
 		if (d.confirmed) {
 			tw_mark_deceptive(a.tgid);
 			tw_mark_copy_hit(a.tgid);
