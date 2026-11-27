@@ -1,0 +1,36 @@
+-- lsmod --
+tripwire_lkm           86016  0
+-- /proc/modules --
+tripwire_lkm 86016 0 - Live 0xffffffffc0541000 (OE)
+-- /sys/module --
+block_modules
+block_traces
+deceive
+junk_random
+keep_bytes
+loud
+plausible
+poison
+scrub
+scrub_register
+-- tainted --
+12288
+-- kallsyms --
+ffffffffc0541010 t tw_scrub_register_get	[tripwire_lkm]
+ffffffffc0541040 t poison_bump	[tripwire_lkm]
+ffffffffc08ddc50 b poison_lock	[tripwire_lkm]
+ffffffffc08de260 b poisons	[tripwire_lkm]
+ffffffffc0541100 t tw_context_add	[tripwire_lkm]
+-- kprobes --
+ffffffffaa161850  r  copy_mc_to_kernel+0x0    [FTRACE]
+ffffffffa8f6ce30  k  do_init_module+0x0    [FTRACE]
+ffffffffa9df4330  k  kernel_sendmsg+0x0    [FTRACE]
+ffffffffa92ed460  k  kernel_write+0x0    [FTRACE]
+-- vmallocinfo --
+not observed
+-- dmesg --
+[112764.354861] tripwire: export response: DECEIVE (confirmed actor, rewritten content)
+[112764.354864] tripwire: filler: PLAUSIBLE (zero-preserving decoy)
+[112764.354866] tripwire: source scrub: OFF
+[112764.354868] tripwire: loaded (detect + resist; memory channels POISONED (junk reads))
+[112764.355185] tripwire: open hook is live (first open seen by pid 1 systemd)

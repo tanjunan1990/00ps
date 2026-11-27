@@ -312,12 +312,12 @@ build tree, journal, history, git); `B_OUT` (hypervisor, kdump, DMA, cold boot)
 
 | ID | Requirement | Acceptance | Status |
 |---|---|---|---|
-| P-STL-1 | Each named live surface is closed or recorded as an open residual: `/proc/modules`, `/sys/module`, `dmesg`, taint, kallsyms, kprobes, `/proc/vmallocinfo`, 6.4+ layout | probe output equals the control (sensor unloaded) for closed surfaces; open surfaces listed | NOT TESTED |
-| P-STL-2 | All-or-none: if any ordinary live surface is open, the build is declared visible; no concealment claim | gate checklist; report states the decision | NOT TESTED |
+| P-STL-1 | Each named live surface is closed or recorded as an open residual: `/proc/modules`, `/sys/module`, `dmesg`, taint, kallsyms, kprobes, `/proc/vmallocinfo`, 6.4+ layout | probe output equals the control (sensor unloaded) for closed surfaces; open surfaces listed | **PARTIAL** — open: `lsmod`, `/proc/modules`, `/sys/module`, `dmesg`, taint 12288, kallsyms, kprobes; not observed: `/proc/vmallocinfo`; closed: process/thread (P-STL-6). See `results/2026-11-27-stealth-surfaces/` |
+| P-STL-2 | All-or-none: if any ordinary live surface is open, the build is declared visible; no concealment claim | gate checklist; report states the decision | **PARTIAL** — build declared visible in the 27 Nov probe (open surfaces above); report statement pending |
 | P-STL-3 | Concealed build remains stable/unloadable | 10 load/unload cycles; no oops; `rmmod` works or the limitation is recorded | NOT TESTED |
-| P-STL-4 | Stealth measured per bundle, not asserted | per-probe P_d, 10 runs, control-relative, interleaved, cache dropped; S(B) matrix | NOT TESTED |
-| P-STL-5 | Residual honesty | report lists `B_OUT=0`, `/proc/kcore`, taint, off-host copies, kernel-version coupling; no "undetectable" | NOT TESTED |
-| P-STL-6 | No persistent userspace process or kernel thread attributable to the sensor; the only transients are the `insmod`/`rmmod` loader and the load-time udev worker | `ps -ef`, `ps -eLf`, `pgrep -a` diff against the control (sensor unloaded) is empty in the steady state; no kthread/workqueue/daemon; test helper and transient workers excluded by name | NOT TESTED |
+| P-STL-4 | Stealth measured per bundle, not asserted | per-probe P_d, 10 runs, control-relative, interleaved, cache dropped; S(B) matrix | **PARTIAL** — S0 baseline + P-STL-6 probe; no 10-run S(B) matrix yet |
+| P-STL-5 | Residual honesty | report lists `B_OUT=0`, `/proc/kcore`, taint, off-host copies, kernel-version coupling; no "undetectable" | **PARTIAL** — residual list in `STEALTH-RESEARCH.md`; report statement pending |
+| P-STL-6 | No persistent userspace process or kernel thread attributable to the sensor; the only transients are the `insmod`/`rmmod` loader and the load-time udev worker | `ps -ef`, `ps -eLf`, `pgrep -a` diff against the control (sensor unloaded) is empty in the steady state; no kthread/workqueue/daemon; test helper and transient workers excluded by name | **MET** — `ps`, `ps -eLf`, `pgrep` unchanged; raw diff only probe noise, kworker renames, load-time udev worker. See `results/2026-11-27-stealth-surfaces/` |
 
 **Harness.** The 12-probe baseline in
 [`results/2026-11-27-stealth-baseline/`](../results/2026-11-27-stealth-baseline/result.md)
@@ -460,3 +460,4 @@ it constrains what those may claim for this phase.
 | 27 Nov | P-DEC compressed pair: LiME compress=1 1,204,255,506 vs 1,367,154,996 B (0.881×, was 2.19×), decompressed sidecars match, secret 4→0; +1 MiB window matches (81.55%/1.961 vs 81.55%/1.938); per-page KS 0.093 but tail differs; full-image order confound documented. |
 | 27 Nov | **D4:** stealth + dump legitimacy in scope, measured, all-or-none; O9 split (persistence + residual out); new §5.7/5.8; S0 baseline recorded (11/12 probes expose); S1–S5 gates. |
 | 27 Nov | Gap fixes: P-STL-1 names `/proc/vmallocinfo`; P-STL-6 no process/thread footprint; `tests/host/stealth_probe.sh`; long-form vector list adds the process list. |
+| 27 Nov | P-STL-6 probe verified: `ps`/`ps -eLf`/`pgrep` unchanged; main surfaces still open; `/proc/vmallocinfo` not observed; visible build declared. See `results/2026-11-27-stealth-surfaces/`. |

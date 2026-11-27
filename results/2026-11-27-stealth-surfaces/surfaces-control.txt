@@ -1,0 +1,18 @@
+-- lsmod --
+not present
+-- /proc/modules --
+not present
+-- /sys/module --
+not present
+-- tainted --
+12288
+-- kallsyms --
+-- kprobes --
+-- vmallocinfo --
+not observed
+-- dmesg --
+[112742.603259] tripwire: open hook is live (first open seen by pid 215 systemd-udevd)
+[112744.996480] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:32099(sudo) ns:32099 auid=1002 ses=193 ns=4026531836/4026531832/4026531833/4026531839
+[112745.008073] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:146(systemd-journal) ns:146 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+[112745.008148] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=2(0x0) poisoned=0 owner=vmlinux task=user:146(systemd-journal) ns:146 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+[112745.225392] tripwire: unloaded
