@@ -2286,18 +2286,24 @@ static struct kprobe tw_kp_kernel_sendmsg = {
 /* ------------------------------------------------------------------ */
 /* Detection supplement: log module loads by name (LiME enters here)   */
 /*                                                                     */
-/* The module_load tracepoint is not exported on all kernels, so we    */
-/* kprobe do_init_module() instead: it runs for every module load and  */
-/* hands us the module struct, name included.  Kept OPTIONAL: if the   */
-/* symbol is unprobeable, the rest of the tripwire still loads.        */
+/* A module notifier, not a kprobe: register_module_notifier() is      */
+/* exported, fires MODULE_STATE_COMING for every load, and adds        */
+/* NOTHING to the kprobe list, ftrace enabled_functions or tracefs.    */
+/* It removes the do_init_module kprobe that the visible build used,   */
+/* so the module's probe count drops by one and the load event is not  */
+/* enumerable from a hook list.  Kept OPTIONAL: if registration fails, */
+/* the rest of the tripwire still loads.                              */
 /* ------------------------------------------------------------------ */
 
 static bool tw_modprobe_armed;
 
-static int tw_pre_module_load(struct kprobe *p, struct pt_regs *regs)
+static int tw_module_notify(struct notifier_block *nb, unsigned long state,
+			    void *ptr)
 {
-	/* do_init_module(struct module *mod): rdi = mod. */
-	struct module *mod = (struct module *)regs->di;
+	struct module *mod = (struct module *)ptr;
+
+	if (state != MODULE_STATE_COMING || !mod)
+		return NOTIFY_DONE;
 
 	if (mod)
 		tw_info("tripwire: kernel module loading: %s (by pid %d %s)\n",
@@ -2324,9 +2330,8 @@ static int tw_pre_module_load(struct kprobe *p, struct pt_regs *regs)
 	return 0;
 }
 
-static struct kprobe tw_kp_module = {
-	.symbol_name = "do_init_module",
-	.pre_handler = tw_pre_module_load,
+static struct notifier_block tw_module_nb = {
+	.notifier_call = tw_module_notify,
 };
 
 /* ------------------------------------------------------------------ */
@@ -2662,9 +2667,9 @@ static int __init tw_init(void)
 		pr_warn("tripwire: kernel_sendmsg unprobeable -- network export "
 			"is NOT contained\n");
 
-	ret = register_kprobe(&tw_kp_module);
+	ret = register_module_notifier(&tw_module_nb);
 	if (ret) {
-		pr_warn("tripwire: do_init_module unprobeable (%d) -- "
+		pr_warn("tripwire: register_module_notifier failed (%d) -- "
 			"module-load logging disabled, everything else on\n",
 			ret);
 	} else {
@@ -2758,7 +2763,7 @@ static void __exit tw_exit(void)
 	if (tw_loadblock_armed)
 		unregister_kprobe(&tw_kp_load_module);
 	if (tw_modprobe_armed)
-		unregister_kprobe(&tw_kp_module);
+		unregister_module_notifier(&tw_module_nb);
 	if (tw_ksend_armed)
 		unregister_kprobe(&tw_kp_kernel_sendmsg);
 	if (tw_copy_armed)
