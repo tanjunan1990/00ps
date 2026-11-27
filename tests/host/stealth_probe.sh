@@ -22,23 +22,27 @@ mkdir -p "$OUT"; rm -f "$OUT"/*.txt "$OUT"/*.diff
 # columns, so normal scheduling churn does not create a diff.
 stable_ps() {
 	ps -eo pid,ppid,user,comm --no-headers |
-		awk '$4 != "ps" && $4 != "sudo" && $4 != "bash" &&
-		     $4 != "ssh" && $4 != "sshd" && $4 != "sshd-session" &&
-		     $4 != "sleep" && $4 != "udev-worker" &&
-		     $4 !~ /^kworker/'
+		awk '$4 != "ps" && $4 != "awk" && $4 != "grep" &&
+		     $4 != "diff" && $4 != "tail" && $4 != "sudo" &&
+		     $4 != "bash" && $4 != "ssh" && $4 != "sshd" &&
+		     $4 != "sshd-session" && $4 != "sleep" &&
+		     $4 !~ /udev-worker/ && $4 !~ /^kworker/'
 }
 
 stable_threads() {
 	ps -eLo pid,ppid,user,comm --no-headers |
-		awk '$4 != "ps" && $4 != "sudo" && $4 != "bash" &&
-		     $4 != "ssh" && $4 != "sshd" && $4 != "sshd-session" &&
-		     $4 != "sleep" && $4 != "udev-worker" &&
-		     $4 !~ /^kworker/'
+		awk '$4 != "ps" && $4 != "awk" && $4 != "grep" &&
+		     $4 != "diff" && $4 != "tail" && $4 != "sudo" &&
+		     $4 != "bash" && $4 != "ssh" && $4 != "sshd" &&
+		     $4 != "sshd-session" && $4 != "sleep" &&
+		     $4 !~ /udev-worker/ && $4 !~ /^kworker/'
 }
 
 snapshot() {
 	local tag=$1
 
+	ps -eo pid,ppid,user,comm --no-headers > "$OUT/ps-raw-$tag.txt"
+	ps -eLo pid,ppid,user,comm --no-headers > "$OUT/psthreads-raw-$tag.txt"
 	stable_ps > "$OUT/ps-$tag.txt"
 	stable_threads > "$OUT/psthreads-$tag.txt"
 	pgrep -a "$MOD" > "$OUT/pgrep-$tag.txt" 2>/dev/null || true
