@@ -27,6 +27,7 @@ to deception routes; for detect-only routes it is `—`.
 | P-LIVE-SWEEP | AVML, dumpit, kcore_dump, dd, fmem, LiME, gcore, ptrace, PVM | all covered routes | 1 | 1 | 1 | — | 2026-11-26 live sweep of every table row; 14 contained, 3 gaps, 2 host-blocked, 1 not exercised; see `2026-11-26-live-vector-sweep/` |
 | P-PLAUSIBLE | LiME disk (plausible filler) | module → `copy_mc_to_kernel` / `kernel_write` | 2 | 2 | 2 | — | 27 Nov: uncompressed pair zeros 58 vs 59%, +1 MiB entropy 3.723 vs 3.967; compress=1 1.204 vs 1.367 GB (0.881×), decompressed sidecar == image, secret 4→0; see `2026-11-27-plausible-filler/` |
 | P-SCRUB | LiME disk + registered page | module → `copy_mc_to_kernel`; pinned source page | 2 | 1 | 1 | — | 27 Nov: scrub=1 reg=gone dec=present, dump 0, one scrub record; scrub=0 reg=present; see `2026-11-27-source-scrub/` |
+| P-STEALTH | live-host probe baseline (visible build) | module loaded, no concealment | 1 | 1 | 1 | — | 27 Nov: 11/12 probes expose (lsmod, sysfs, dmesg, taint 12288, kprobes, kallsyms, modinfo, sections, disk, journal); see `2026-11-27-stealth-baseline/` |
 | P-EBPF-LEMON | LEMON | eBPF `bpf_probe_read_kernel` → userland | 1 | 0 | 0 | — | **GAP**: control and poison identical (entropy 6.176, 1 MiB shared prefix, 0 records) |
 | P-EBPF-EMD | emd | eBPF → userland | 1 | 0 | 0 | — | **GAP**: identical entropy 1.147, 337 KB shared prefix, 0 records |
 | P-LINPMEM | Linpmem + `pmem` | `unlocked_ioctl` → userland | 1 | module load only | 0 | — | **GAP**: control and poison reads byte-identical; no `read()` to hook |

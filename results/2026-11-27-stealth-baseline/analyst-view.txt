@@ -1,0 +1,76 @@
+== 1. lsmod ==
+tripwire_lkm           86016  0
+
+== 2. /proc/modules ==
+tripwire_lkm 86016 0 - Live 0x0000000000000000 (OE)
+
+== 3. /sys/module ==
+/sys/module/tripwire_lkm
+block_modules
+block_traces
+deceive
+junk_random
+keep_bytes
+loud
+plausible
+poison
+scrub
+scrub_register
+
+== 4. dmesg ==
+[109557.817632] tripwire: export response: DECEIVE (confirmed actor, rewritten content)
+[109557.817634] tripwire: filler: PLAUSIBLE (zero-preserving decoy)
+[109557.817636] tripwire: source scrub: OFF
+[109557.817637] tripwire: loaded (detect + resist; memory channels POISONED (junk reads))
+[109557.819142] tripwire: open hook is live (first open seen by pid 215 systemd-udevd)
+[109557.882546] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:30969(sudo) ns:30969 auid=1002 ses=185 ns=4026531836/4026531832/4026531833/4026531839
+[109557.892802] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:146(systemd-journal) ns:146 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+[109557.893409] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=2(0x0) poisoned=0 owner=vmlinux task=user:146(systemd-journal) ns:146 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+
+== 5. tainted ==
+12288
+
+== 6. kprobes ==
+ffffffffaa161850  r  copy_mc_to_kernel+0x0    [FTRACE]
+ffffffffa8f6ce30  k  do_init_module+0x0    [FTRACE]
+ffffffffa9df4330  k  kernel_sendmsg+0x0    [FTRACE]
+ffffffffa92ed460  k  kernel_write+0x0    [FTRACE]
+
+== 7. kallsyms ==
+0000000000000000 t tw_scrub_register_get	[tripwire_lkm]
+0000000000000000 t poison_bump	[tripwire_lkm]
+0000000000000000 b poison_lock	[tripwire_lkm]
+0000000000000000 b poisons	[tripwire_lkm]
+0000000000000000 t tw_context_add	[tripwire_lkm]
+0000000000000000 b actors_lock	[tripwire_lkm]
+0000000000000000 b actors	[tripwire_lkm]
+0000000000000000 t deny_open_ret	[tripwire_lkm]
+
+== 8. modinfo ==
+filename:       /home/junan/twv27/tripwire_lkm.ko
+version:        0.4
+description:    Kernel-space anti-acquisition tripwire: detect + resist (POC)
+author:         volatile-tripwire project
+license:        GPL
+srcversion:     ACAC0B975DAB3F0C9D3F571
+depends:        
+name:           tripwire_lkm
+
+== 9. vmallocinfo ==
+
+== 10. module sections ==
+total 0
+drwxr-xr-x 2 root root  0 Nov 27 09:41 .
+drwxr-xr-x 6 root root  0 Nov 27 09:41 ..
+-r-------- 1 root root 19 Nov 27 09:41 .bss
+-r-------- 1 root root 19 Nov 27 09:41 .call_sites
+
+== 11. disk artifacts ==
+-rw-rw-r-- 1 junan junan    233 Nov 26 18:58 /home/junan/twv27/.tripwire_lkm.ko.cmd
+-rw-rw-r-- 1 junan junan 996752 Nov 26 18:58 /home/junan/twv27/tripwire_lkm.ko
+
+== 12. journal ==
+Nov 27 09:41:12 df-proj.asia-southeast1-a.c.digital-forensics-513707.internal kernel: tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:30985(sudo) ns:30985 auid=1002 ses=185 ns=4026531836/4026531832/4026531833/4026531839
+Nov 27 09:41:12 df-proj.asia-southeast1-a.c.digital-forensics-513707.internal kernel: tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=5(0x0) poisoned=0 owner=vmlinux task=user:146(systemd-journal) ns:146 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+Nov 27 09:41:12 df-proj.asia-southeast1-a.c.digital-forensics-513707.internal kernel: tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=6(0x0) poisoned=0 owner=vmlinux task=user:146(systemd-journal) ns:146 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
+Nov 27 09:41:12 df-proj.asia-southeast1-a.c.digital-forensics-513707.internal kernel: tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:30992(sudo) ns:30992 auid=1002 ses=185 ns=4026531836/4026531832/4026531833/4026531839
