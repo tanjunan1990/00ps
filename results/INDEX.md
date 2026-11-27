@@ -30,6 +30,7 @@ to deception routes; for detect-only routes it is `—`.
 | P-STEALTH | live-host probe baseline (visible build) | module loaded, no concealment | 1 | 1 | 1 | — | 27 Nov: 11/12 probes expose (lsmod, sysfs, dmesg, taint 12288, kprobes, kallsyms, modinfo, sections, disk, journal); see `2026-11-27-stealth-baseline/` |
 | P-STL | live host, P-STL-1/P-STL-6 | sensor loaded vs control | 1 | 1 | 1 | — | 27 Nov: ps/ps -eLf/pgrep unchanged (P-STL-6 MET); lsmod/sysfs/dmesg/taint/kallsyms/kprobes open; vmallocinfo not observed; see `2026-11-27-stealth-surfaces/` |
 | P-STL-CONCEAL | live host, conceal=1 | opt-in list/sysfs unlink | 2 | 1 | 1 | — | 27 Nov: list/sysfs/module-dmesg/process closed; kernel loader dmesg, kallsyms, kprobes, taint open; see `2026-11-27-stealth-conceal/` |
+| P-STL-10RUN | live host, 10 passes | visible build stability + matrix | 10 | 10 | 10 | — | 27 Nov: 10/10 rc=0, 10/10 ps/pgrep/psthreads, 0 oops; visible six surfaces open; concealed list/sysfs/module-dmesg/process closed; see `2026-11-27-stealth-10run/` |
 | P-EBPF-LEMON | LEMON | eBPF `bpf_probe_read_kernel` → userland | 1 | 0 | 0 | — | **GAP**: control and poison identical (entropy 6.176, 1 MiB shared prefix, 0 records) |
 | P-EBPF-EMD | emd | eBPF → userland | 1 | 0 | 0 | — | **GAP**: identical entropy 1.147, 337 KB shared prefix, 0 records |
 | P-LINPMEM | Linpmem + `pmem` | `unlocked_ioctl` → userland | 1 | module load only | 0 | — | **GAP**: control and poison reads byte-identical; no `read()` to hook |
