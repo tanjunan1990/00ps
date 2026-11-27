@@ -1,0 +1,34 @@
+# Pre-capture probe — 2026-11-27T13:16:50Z
+
+Kernel: 7.0.0-1014-gcp; params: loud=0 precapture=1 conceal=1 untaint=1 taint_addr=0xffffffffa12c4088
+
+| Req | Surface | Marker lines | Result |
+|---|---|---|---|
+| P-PRE-2 | lsmod                        | 0 | PASS |
+| P-PRE-2 | /proc/modules                | 0 | PASS |
+| P-PRE-2 | /proc/modules (OE)           | 0 | PASS |
+| P-PRE-2 | /sys/module listing          | 0 | PASS |
+| P-PRE-2 | module parameters            | 0 | PASS |
+| P-PRE-2 | module sections              | 0 | PASS |
+| P-PRE-3 | /proc/kallsyms               | 0 | PASS |
+| P-PRE-4 | kprobe list                  | 0 | PASS |
+| P-PRE-4 | /proc/vmallocinfo            | 0 | PASS |
+| P-PRE-4 | touched_functions            | 0 | PASS |
+| P-PRE-4 | available_filter_functions   | 0 | PASS |
+| P-PRE-5 | dmesg                        | 0 | PASS |
+| P-PRE-5 | klogctl READ_ALL             | 0 | PASS |
+| P-PRE-5 | /dev/kmsg                    | 0 | PASS |
+| P-PRE-6 | tainted bits 12/13           | 0 | PASS |
+| P-PRE-9 | no oops/BUG/WARNING          | 0 | PASS |
+| P-PRE-12 | precapture present (default 0) | 0 | PASS |
+
+## Residuals (not part of B_PRE)
+
+| Residual | Lines | Expected |
+|---|---|---|
+| journalctl -k -b 0 | 2 | open — loader line in this boot |
+| journalctl -k (all) | 2 | open — earlier boots persist |
+| /var/log/kern.log | 157942 | open if the file exists |
+| ausearch KERN_MODULE | 0 | open if auditd/rule present |
+| serial / Cloud Logging | manual | open by construction |
+| /proc/kcore | manual | open to root |

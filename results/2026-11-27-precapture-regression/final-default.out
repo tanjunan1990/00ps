@@ -1,0 +1,5 @@
+INSMOD=0
+tripwire_lkm          360448  0
+TAINT=12288
+RMMOD=0
+UNLOADED

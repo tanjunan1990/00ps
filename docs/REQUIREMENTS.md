@@ -438,6 +438,31 @@ DMA, cold boot), `/proc/kcore` readable to root, and L3/off-host copies not
 claimed. If the ordinary live surfaces are not all closed, the visible build
 ships and the residual is reported.
 
+**Pre-capture (D5, 27 Nov 2026).** A separate, **opt-in** experiment targets
+the live text surfaces an analyst reads *before* capture — `lsmod` /
+`/proc/modules`, `/sys/module`, `dmesg` and the taint read, `/proc/kallsyms`,
+the kprobe list, `/proc/vmallocinfo`, process/thread. Call this `B_PRE`. It is
+default-off and measured; the claim is only that `B_PRE` returns control-equal
+output at triage. It is **not** a claim that no trace was created: the kernel
+logs and taints the module before `mod->init()`, and `journalctl -k`, the audit
+log, the GCE serial console, `/proc/kcore`, the disk artifacts and out-of-guest
+acquisition remain open. Those are named residuals (`B_LOG`, `B_DISK`,
+`B_OUT`), not gaps a later filter closes. The research, the bundle and the
+P-PRE requirements are in
+[`PRECAPTURE-ANALYST-RESEARCH.md`](PRECAPTURE-ANALYST-RESEARCH.md) and
+`REQUIREMENTS-POC.md` §5.9. No "undetectable" claim is made.
+
+**Measured 27 Nov 2026.** 10 paired control/loaded runs on `7.0.0-1014-gcp`,
+17/17 live-text checks each. P-PRE-1..7 and P-PRE-9..12 are MET; P-PRE-8 is
+PARTIAL because serial/Cloud Logging and the `readv` bypass are manual or
+untested. Residuals that remain visible to a root analyst: `journalctl -k -b 0`
+retains both loader lines, `/var/log/kern.log` retains the historical
+`tripwire:` records, `dmesg` shows two timestamped empty records at the load
+moment, a fully filtered kprobe list returns one space, and
+`available_filter_functions` is filtered by the module tag. The default build
+regression is 33/33; D5 is inert at `precapture=0`. Evidence:
+`results/2026-11-27-precapture-*`.
+
 Requested posture (overall): **fully concealed**; the phase claims only the
 measured subset above and states the residual. The sensor must not be discoverable
 through the ordinary inspection surfaces an examiner would use. This is a

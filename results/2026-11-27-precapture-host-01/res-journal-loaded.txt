@@ -1,0 +1,1 @@
+Nov 27 12:35:21 df-proj kernel: tripwire_lkm: loading out-of-tree module taints kernel.

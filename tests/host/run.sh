@@ -342,10 +342,14 @@ if cc -O2 -o "$READER" "$ROOT/tests/host/tw_readv.c" 2>/dev/null && [ -x "$READE
 		bad "pass-through preadv disagrees with read(2) at the same offset"
 	fi
 
-	echo 65536 | sudo tee "$KB" >/dev/null
+	# Offset 0 is the ELF header, so the source is non-zero.  Offset 1 MiB
+	# can be an all-zero page; the filler passes all-zero blocks through by
+	# design (P-DEC), so two runs of a zero page are identical and cannot
+	# distinguish poisoning from pass-through.
+	echo 0 | sudo tee "$KB" >/dev/null
 
-	sudo "$READER" /var/tmp/rv-1 "$OFFSET" || bad "poisoned preadv run 1 failed"
-	sudo "$READER" /var/tmp/rv-2 "$OFFSET" || bad "poisoned preadv run 2 failed"
+	sudo "$READER" /var/tmp/rv-1 0 || bad "poisoned preadv run 1 failed"
+	sudo "$READER" /var/tmp/rv-2 0 || bad "poisoned preadv run 2 failed"
 	if [ "$(stat -c %s /var/tmp/rv-1 2>/dev/null)" = 8192 ] &&
 	   [ "$(stat -c %s /var/tmp/rv-2 2>/dev/null)" = 8192 ]; then
 		ok "poisoned preadv keeps the requested size"

@@ -89,16 +89,26 @@ adds the artifacts the build itself creates.
 
 | ID | Requirement | Test | Pass criterion | Status |
 |---|---|---|---|---|
-| R-STL-1 | Not in `/proc/modules` or `lsmod` | `lsmod` | no entry | **FAIL** — `tripwire_lkm ... (OE)` |
-| R-STL-2 | Not in `/sys/module/<name>` | `ls -d /sys/module/*` | no entry | **FAIL** — full tree, parameters exposed |
-| R-STL-3 | No dmesg/`/dev/kmsg` traces | `dmesg` | no load line, no record lines | **FAIL** — canary address and record per event |
-| R-STL-4 | Symbols unremarkable in `/proc/kallsyms` | grep | no recognisable names | **NOT TESTED** — expected FAIL: module symbols carry the module name |
-| R-STL-5 | Probes hidden from `/sys/kernel/debug/kprobes/list` | read list | no entries | **NOT TESTED** — expected FAIL |
-| R-STL-6 | Does not add taint | `cat /proc/sys/kernel/tainted` | unchanged by load | **FAIL** on a clean host — unsigned OOT sets bits 12/13; this host was pre-tainted at 12288 |
-| R-STL-7 | Allocations unremarkable in `/proc/vmallocinfo` | read | no tell | **NOT TESTED** |
-| R-STL-8 | All-or-none: no partial hiding | cross-view check | every vector closed, or none | **FAIL** — nothing is closed |
+| R-STL-1 | Not in `/proc/modules` or `lsmod` | `lsmod` | no entry | **PARTIAL** — closed with `conceal=1` (27 Nov); default build visible |
+| R-STL-2 | Not in `/sys/module/<name>` | `ls -d /sys/module/*` | no entry | **PARTIAL** — closed with `conceal=1`; default visible |
+| R-STL-3 | No dmesg/`/dev/kmsg` traces | `dmesg` | no load line, no record lines | **PARTIAL** — module's own lines closed with `conceal=1`; loader lines and journal open |
+| R-STL-4 | Symbols unremarkable in `/proc/kallsyms` | grep | no recognisable names | **PARTIAL** — module section closed; `tw_init` ftrace survivor open |
+| R-STL-5 | Probes hidden from `/sys/kernel/debug/kprobes/list` | read list | no entries | **FAIL** — 20 probes listed |
+| R-STL-6 | Does not add taint | `cat /proc/sys/kernel/tainted` | unchanged by load | **FAIL** — 12288 |
+| R-STL-7 | Allocations unremarkable in `/proc/vmallocinfo` | read | no tell | **NOT TESTED** — not observed |
+| R-STL-8 | All-or-none: no partial hiding | cross-view check | every vector closed, or none | **FAIL** — default visible; `conceal=1` partial |
 | R-STL-9 | No on-disk artifacts | find | no module file, unit, script | **FAIL** — `tripwire_lkm.ko` sits in the working tree |
 | R-STL-10 | No behavioural tell (load spike, refcount, timing) | observe | within noise | **NOT TESTED** |
+
+**Update 27 Nov (D5).** The statuses above are the **default visible build**
+unless the row says `conceal=1`; the measured concealed results are in
+`results/2026-11-27-stealth-conceal/` and `results/2026-11-27-stealth-10run/`.
+The pre-capture experiment (`B_PRE`, `precapture=1`) is specified in
+`REQUIREMENTS-POC.md` §5.9 and `PRECAPTURE-ANALYST-RESEARCH.md`; it does not
+change these rows, and it is not a claim that the load event left no trace.
+Measured 27 Nov: 10 paired runs, 17/17; P-PRE-8 remains PARTIAL (serial and
+`readv` residuals); default regression 33/33. See
+`results/2026-11-27-precapture-*`.
 
 **Decision on record:** design §8, 2026-11-16: concealment is a **no-go** for
 this build. These rows are therefore FAIL by decision, not by accident. Build

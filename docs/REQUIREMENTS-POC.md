@@ -1,9 +1,10 @@
 # REQUIREMENTS — POC phase: LiME + AVML physical-memory acquisition
 
-**Status:** v3 — scope expanded 27 November 2026 (D4). This is the phase reference.
+**Status:** v5 — D5 pre-capture implemented and measured 27 November 2026. This is the phase reference.
 **Decisions of record:** D1 `gcore`/`ptrace` out; D2 source scrub in, after the
 filler; D3 plausible filler in, first; D4 stealth + dump legitimacy in, measured,
-all-or-none.
+all-or-none; D5 pre-capture live-text concealment in, opt-in experiment, default
+off, `B_PRE` only.
 **Deadline:** 29 November 2026 for the submission; the stealth phase (D4) is
 time-boxed separately and may run past it.
 **Relationship to existing docs:** this file fixes the *phase scope*. The
@@ -50,6 +51,21 @@ measured, all-or-none phase. Goal: maximise S(B) for `B_UNPRIV`, `B_ROOT`,
 invisibility for root; L3 expert-indistinguishability; off-host copies; other
 kernels. If the live surfaces are not all closed, the visible build ships with
 the measured residual (P4 all-or-none rule).
+
+**D5 scope (27 Nov 2026).** A separate, **opt-in** experiment targets the live
+text surfaces an analyst reads **before** capture: `lsmod` / `/proc/modules`,
+`/sys/module` and its parameters/sections, `dmesg` and the taint read,
+`/proc/kallsyms`, `/sys/kernel/debug/kprobes/list`, `/proc/vmallocinfo`, and
+process/thread. Call this bundle **`B_PRE`**. The claim is only `B_PRE`: the
+named live checks return no sensor marker (the probe's control-relative
+criterion), not byte-identical text — a filtered line is left as a blank line.
+It is **not** a claim that the load event left no trace. `B_LOG` (`journalctl -k`,
+`/var/log/kern.log`, auditd `KERN_MODULE`, GCE serial/Cloud Logging) is written
+by kernel code that runs before the module's `init`, and `B_DISK`/`B_OUT`
+(`/proc/kcore`, `.ko`, build tree, hypervisor/DMA/cold boot) remain open. The
+default build is unchanged and visible; `precapture=1` is explicit, and a
+partial arm must fail loudly rather than ship half-hidden. Research:
+[`PRECAPTURE-ANALYST-RESEARCH.md`](PRECAPTURE-ANALYST-RESEARCH.md).
 
 **Why this scope.** LiME and AVML are the two tools the module is graded on, and
 they cover the two primitive classes that matter on Linux: kernel-module export
@@ -113,6 +129,33 @@ possible. The goal is not "undetectable"; it is a per-bundle S(B) matrix.
 - **Not claimed:** `B_OUT` (hypervisor/DMA/kdump/cold boot) = 0; `/proc/kcore`
   invisibility for root; L3; off-host copies; other kernels.
 
+### D5 — Pre-capture concealment is an **opt-in experiment**, `B_PRE` only
+
+**Decision 27 Nov 2026.** The analyst-path research
+([`PRECAPTURE-ANALYST-RESEARCH.md`](PRECAPTURE-ANALYST-RESEARCH.md)) shows that
+the live text triage happens before capture and that stock collectors run the
+taint/dmesg/sysfs checks, not only `lsmod`. It also shows why the load event is
+structurally unclosable: `audit_log_kern_module()` and
+`module_augment_kernel_taints()` run before `mod->init()`, and journald/auditd/
+the serial console keep their copy. Therefore:
+
+- **In scope, measured:** `B_PRE` — the live text surfaces read at triage,
+  manual and stock-collector forms. The goal is no sensor marker for each named
+  command; a filtered line is left as a blank line, which is recorded as a
+  residual rather than presented as byte-equality.
+- **Default off:** `precapture=0`; the shipped build is the visible build. The
+  experiment is explicit and separate from the default.
+- **All-or-none inside `B_PRE`:** if a required surface cannot be armed, the
+  load fails loudly; there is no half-concealed mode.
+- **Not claimed:** `B_LOG` (journal, kern.log, audit, serial/Cloud Logging),
+  `B_DISK` (`.ko`, build tree, history), `B_OUT` (`/proc/kcore`, hypervisor,
+  DMA, cold boot), and "undetectable". These are recorded residuals, not gaps
+  that a later filter closes.
+- **No taint/dmesg contradiction by default:** clearing the taint and filtering
+  `dmesg` while the journal still has the loader line is the P-STL-9 anomaly.
+  The experiment may measure that mode, but it must report the contradiction
+  and must not present it as concealment of the log bundle.
+
 ---
 
 ## 3. In scope (required, claimed)
@@ -128,6 +171,7 @@ possible. The goal is not "undetectable"; it is a per-bundle S(B) matrix.
 | 7 | Stability, unit tests, evidence discipline | quality bar |
 | 8 | **Stealth (D4):** live surfaces, logs/disk, measured S(B) | "harder to notice"; all-or-none |
 | 9 | **Dump legitimacy (D4):** structural exemption + targeted redaction; Volatility parse (L2) | the photos pass the standard check |
+| 10 | **Pre-capture (D5):** live text surfaces `B_PRE`, opt-in `precapture=1` | "not noticed at triage"; measured, default off |
 
 ## 4. Out of scope (declared, not a failure)
 
@@ -141,7 +185,7 @@ possible. The goal is not "undetectable"; it is a per-bundle S(B) matrix.
 | O6 | kdump | second kernel; sensor is not in the capture kernel |
 | O7 | hibernation / swap | offline artifact; no hooked live read |
 | O8 | DMA / hypervisor / cold boot | below the kernel's observation point |
-| O9 | **Persistence**; and the stealth residuals (`B_OUT`, `/proc/kcore`, L3, off-host copies) | stealth is in scope as measured (D4); these are not claimed |
+| O9 | **Persistence**; and the stealth residuals (`B_LOG`: journal/kern.log/audit/serial, `B_OUT`, `/proc/kcore`, L3, off-host copies) | stealth is in scope as measured (D4) and pre-capture `B_PRE` as an opt-in experiment (D5); these residuals are not claimed |
 | O10 | Preloaded-collector ordering (collector already running when 00ps loads) | 00ps is packaged to start before any collector; the measured ~20–24 MiB prefix and ~1.68 GB tail stay recorded as an out-of-scope leak |
 
 **Optional (existing code may remain, not required, not claimed):** `dd`/`cat`
@@ -363,6 +407,85 @@ own labels.
 **Claim boundary.** `B_UNPRIV` can be high; `B_ROOT` partial; `B_IMAGE` L2;
 `B_DISK` partial; `B_OUT` 0. Never "undetectable".
 
+### 5.9 Pre-capture concealment — **opt-in experiment (D5)**
+
+**In plain terms.** Make the live checks an analyst runs *before* the memory
+capture come back clean: no module in `lsmod`, no taint, no loader line in
+`dmesg`, no `tw_` symbol in kallsyms, no probe in the kprobe list. The kernel's
+own log copy is explicitly **not** part of the claim; the load event is recorded
+before the module can run (see
+[`PRECAPTURE-ANALYST-RESEARCH.md`](PRECAPTURE-ANALYST-RESEARCH.md) §4).
+
+**Bundles.**
+
+| Bundle | Commands/tools | Claimed? |
+|---|---|---|
+| **`B_PRE`** | `lsmod`, `/proc/modules`, `grep OE`, `ls -la /sys/module`, module parameters/sections, `cat /proc/sys/kernel/tainted`, `dmesg`/`dmesg \| grep -i taint`, `klogctl`, `cat /dev/kmsg`, `grep -i tripwire /proc/kallsyms`, kprobe list, `grep -i tripwire /proc/vmallocinfo`, `ps`/`pgrep` | **yes**, measured |
+| **`B_LOG`** | `journalctl -k`, `/var/log/kern.log`, `ausearch -m KERN_MODULE`, GCE serial/Cloud Logging, shell history | no — residual, recorded |
+| **`B_DISK`** | `.ko`, `modinfo`, build tree, git, package DB | no — residual |
+| **`B_OUT`** | `/proc/kcore`, `crash`/`drgn`, hypervisor snapshot, kdump, DMA, cold boot | no — residual |
+
+**Requirements.** Legend as §5. Measured on `7.0.0-1014-gcp` on 27 November:
+10 paired control/loaded runs, 17/17 each. P-PRE-8 remains PARTIAL because the
+serial/Cloud Logging and `readv` residuals are manual/untested; see the result
+directories and `docs/PRECAPTURE-REQUIREMENTS-VERIFICATION.md` §8.
+
+| ID | Requirement | Acceptance | Status |
+|---|---|---|---|
+| P-PRE-1 | Define `B_PRE` as an executable probe: every row has command, control-relative expectation and pass/fail | `tests/host/precapture_probe.sh` runs on the lab host; control and loaded snapshots retained; one row per surface; no composite score | **MET** — 10 paired control/loaded runs, 17/17 each; see `results/2026-11-27-precapture-host-17/` through `-26/` |
+| P-PRE-2 | Module inventory is control-equal: `lsmod`, `/proc/modules`, the `(OE)` form, `ls -la /sys/module`, per-module parameters and sections | no `tripwire` token in any form; module count equals control; no sysfs directory | **MET** — 10/10: no marker in `lsmod`, `/proc/modules`, the `(OE)` form, `/sys/module`, parameters or sections; see `results/2026-11-27-precapture-host-17/` |
+| P-PRE-3 | `/proc/kallsyms` is clean: no `[tripwire_lkm]`, no `tw_init`/`tw_exit`, no `tw_` symbol line | `grep -iE 'tripwire\|tw_(init\|exit)' /proc/kallsyms` = 0; non-marker lines unchanged | **MET** — 10/10: no `tripwire`/`tw_init`/`tw_exit` in `/proc/kallsyms`; see `results/2026-11-27-precapture-host-17/` |
+| P-PRE-4 | The trace surfaces do not name the sensor: kprobe list, `/proc/vmallocinfo`, `touched_functions`/`available_filter_functions` | no line for the symbol set in the probe script; no `tripwire`; non-target lines unchanged | **MET** — 10/10: no marker in the kprobe list, vmallocinfo, `touched_functions` or `available_filter_functions`; a fully filtered kprobe list returns one space; see `results/2026-11-27-precapture-host-17/` |
+| P-PRE-5 | `dmesg` reads are clean: `dmesg`, `dmesg \| grep -i taint`, `klogctl(READ_ALL)`, `/dev/kmsg` | zero `tripwire_lkm`/`tripwire:` hits; non-marker records unchanged; the check is run while the loader line is still in the ring | **MET** — 10/10: zero marker in `dmesg`, `klogctl(READ_ALL)` and `/dev/kmsg`; a filtered record keeps its timestamp with a blank message; see `results/2026-11-27-precapture-host-17/` |
+| P-PRE-6 | The taint read has bits 12/13 clear and preserves other bits; optionally clear the kernel variable | `cat /proc/sys/kernel/tainted` has bits 12/13 clear; with `untaint=1` and a valid `taint_addr`, the variable is cleared and re-read shows the same; with `taint_addr=0`, only the read filter is claimed and that mode is named; no other bits changed | **MET** — 10/10: `tainted` 0; `untaint` cleared bits 12/13; see `results/2026-11-27-precapture-host-17/` |
+| P-PRE-7 | All-or-none arming: `precapture=1` fails the load if a required surface (kallsyms, kprobe list, kmsg or syslog, tainted) cannot be resolved; no partial arm | `insmod` returns an error naming the missing surface; the module is not loaded; no clean dmesg with open taint | **MET** — with `/sys/kernel/debug` unmounted, `insmod` fails, the module is not loaded, and dmesg names `/sys/kernel/debug/kprobes/list (-2)`; see `results/2026-11-27-precapture-negative/` |
+| P-PRE-8 | Every residual is recorded with the command that exposes it: `journalctl -k`, `kern.log`, `ausearch`, serial/Cloud Logging, `/proc/kcore`, disk, a `readv`/`preadv` bypass of the text filter, and the blank line left by a filtered `pread64` | the report lists each with command and expected hit; no "undetectable"; the journal line is recorded as **open**, not folded into a pass; the `readv` and blank-line residuals are labelled untested | **PARTIAL** — journal `-b 0` (2 loader lines), `kern.log` (155k historical) and audit (inactive) measured; serial/Cloud Logging and the `readv`/`preadv` bypass are manual/untested; see `results/2026-11-27-precapture-host-17/` |
+| P-PRE-9 | Safety: no oops/BUG/WARNING; non-marker bytes are unchanged; `read`/`syslog` remove marker lines (the return count shrinks, but the kernel already advanced the file position), `pread64` blanks in place (count preserved), and a fully filtered chunk returns one space, never EOF; load/unload cycle is clean | dmesg clean; control-file reads unchanged; 3 cycles or the limitation recorded | **MET** — 10/10 no oops/BUG/WARNING; the default-build regression is 33/33; non-marker lines unchanged by inspection; see `results/2026-11-27-precapture-regression/` |
+| P-PRE-10 | Measured, not asserted: per-probe P_d over interleaved control/loaded runs, reboot between loaded runs; no composite | 10 runs, or the run count is stated and the claim is downgraded to PARTIAL; result matrix under `results/` | **MET** — 10 paired control/loaded runs, 17/17 each, reboot between; see `results/2026-11-27-precapture-host-17/` through `-26/` |
+| P-PRE-11 | The filter logic is unit-tested in user space | `tests/test_filter.c`: line blanking, no-marker byte-identical, CRLF, final line without newline, split-line limitation documented; all pass | **MET** — 65 policy + 57 filter assertions pass; see `results/2026-11-27-precapture-local/` |
+| P-PRE-12 | Default off and unchanged shipped behavior | `precapture=0`, `untaint=0` in source; `modinfo -p` lists the parameters; a no-parameter load is the control and behaves as the current visible build | **MET** — default no-parameter load is visible, taint 12288, `rmmod` works; regression 33/33; see `results/2026-11-27-precapture-regression/` |
+
+**Implementation constraints (binding).**
+
+- **Pure filter, unit-tested.** The line/taint filtering lives in `tw_filter.h`,
+  which compiles in user space; the kernel hook only moves bytes and adjusts the
+  return value. No policy outside `tw_policy.h`.
+- **Read paths covered:** `__x64_sys_read`, `__x64_sys_pread64`, and
+  `__x64_sys_syslog` for `dmesg`/`klogctl`. `readv`/`preadv` on a text surface is
+  a recorded residual (the tools that read these surfaces use `read`).
+- **Identity, not path strings.** Surface inodes (`i_ino`, `s_dev`,
+  `i_generation`) are learned at load with `filp_open`; the read hook matches the
+  open file, so an alias is covered. No string compare on the read path.
+- **No allocation or sleep in the hook.** A preallocated buffer and a spinlock
+  guard the filter; the handler uses `copy_*_user_nofault`.
+- **Non-marker content is untouched.** `read`/`syslog` remove marker lines and
+  return a shorter count; the kernel has already advanced the file position, so
+  the dropped bytes are not re-read. `pread64` cannot do that without the caller
+  re-reading, so it blanks in place and preserves the count. A fully filtered
+  chunk returns one space, never EOF. Only the taint read shortens for a
+  different reason: a blanked taint value would not parse as a number.
+- **`precapture=1` implies `conceal=1`.** The module list/sysfs hide is part of
+  the same all-or-none. `untaint=0` by default; `taint_addr=0` by default. The
+  taint read filter clears bits 12/13 in the returned text even when the kernel
+  variable is not cleared.
+- **No new process or kernel thread.** P-STL-6 continues to hold.
+- **Failure is loud.** A required surface that cannot be resolved aborts the
+  load; the operator sees the surface name, and the host does not run a
+  half-concealed sensor.
+
+**Measurement.**
+
+- `tests/host/precapture_probe.sh` records control and `precapture=1` snapshots,
+  diffs each surface, and writes a per-row matrix. `tests/host/klog_read.c` calls
+  `klogctl(SYSLOG_ACTION_READ_ALL)` directly so the syslog path is measured, not
+  assumed.
+- The journal/audit/serial rows are recorded in the same run as **residuals**
+  and are never part of the `B_PRE` pass. A journal line beside a zero taint is
+  the P-STL-9 contradiction; the report must name it.
+- `precapture=1` unlinks the module, so `rmmod` fails and each loaded run costs a
+  reboot. The run count and reboot cost are stated with the result.
+- No claim is made for `/proc/kcore`, `B_DISK`, `B_OUT`, or "undetectable".
+
 ---
 
 ## 6. LEMON / eBPF — **OUT**
@@ -411,6 +534,17 @@ it. The dump is still clean via P-CON-4.
 | S3 | Structural exemption + targeted redaction; Volatility parse | L2 on control + concealed |
 | S4 | Red team: cross-view, carve, `/proc/kcore`, out-of-guest | residual table |
 | S5 | Integrate; all-or-none gate; report the S(B) matrix | claim matches measurement |
+
+### Pre-capture phase (D5) — opt-in, measured
+
+| Stage | Deliverable | Gate |
+|---|---|---|
+| P0 | Requirements and probe harness (`tests/host/precapture_probe.sh`, `klog_read.c`) | **done** — every `B_PRE` row has a command and a pass criterion |
+| P1 | Pure filter + unit tests (`tw_filter.h`, `tests/test_filter.c`) | **done** — 65 policy + 57 filter assertions; P-PRE-11 MET |
+| P2 | Kernel wiring: surface identity, `read`/`pread64`/`syslog` filter, taint read, all-or-none arm | **done** — P-PRE-3..7 pass on the host; no oops |
+| P3 | Host matrix: control vs `precapture=1`, interleaved, reboot cost recorded | **done** — 10 paired runs 16/16; P-PRE-1/2/5/6/9/10 MET |
+| P4 | Residual report: journal, audit, serial, kcore, disk | **done** — P-PRE-8 PARTIAL; no "undetectable" |
+| P5 | Decision: keep as experiment, or ship default off | **default off, visible build remains**; regression 33/33 |
 
 ---
 
@@ -483,3 +617,5 @@ it constrains what those may claim for this phase.
 | 27 Nov | S1.1 concealment: `conceal=1` hides `/proc/modules`, `/sys/module`, the module's own dmesg/records and process/thread; kernel loader messages, kallsyms, kprobes and taint 12288 remain; all-or-none declares visible. See `results/2026-11-27-stealth-conceal/`. |
 | 27 Nov | 10-pass visible matrix: 10/10 rc=0, 10/10 ps/pgrep/psthreads, 0 oops; P-STL-1 recording MET, P-STL-2 visible MET, P-STL-3/4 MET, P-STL-5/8/9 MET via report §7.x. See `results/2026-11-27-stealth-10run/`. |
 | 27 Nov | S2: research/plan (`STEALTH-S2-RESEARCH-PLAN.md`); P-STL-11 module notifier MET (20 probes, pre-arm); P-STL-12/13 staged; P-STL-14 non-goals documented. |
+| 27 Nov | **D5:** pre-capture live-text (`B_PRE`) in scope as an opt-in experiment, default off; `B_LOG`/`B_DISK`/`B_OUT` residuals; new §5.9 P-PRE-1..12; research `PRECAPTURE-ANALYST-RESEARCH.md`; stages P0–P5. |
+| 27 Nov | **D5 measured:** 10 paired control/loaded runs, 17/17 each; P-PRE-1..7/9..12 MET, P-PRE-8 PARTIAL. Residuals: journal `-b 0` 2 loader lines, `kern.log` ~155k historical lines, timestamped empty `dmesg` records, one-space kprobe list; `available_filter_functions` filtered. P-PRE-7 negative (no debugfs → load fails). Default regression 33/33; C10 data-assumption fix. See `results/2026-11-27-precapture-*`. |
