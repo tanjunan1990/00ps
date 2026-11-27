@@ -1,7 +1,0 @@
-INSMOD=0
-tripwire_lkm          360448  0
-TAINT=12288
-[  325.973943] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=1(0x0) poisoned=0 owner=vmlinux task=user:144(systemd-journal) ns:144 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
-[  325.974298] tripwire: open [attempt] confirmed=0 kind=attempt sig=0x04 content=absent boundary=0 ctx=2(0x0) poisoned=0 owner=vmlinux task=user:144(systemd-journal) ns:144 auid=unset ses=4294967295 ns=4026531836/4026531832/4026531833/4026531839
-RMMOD=0
-UNLOADED

@@ -1,6 +1,6 @@
 # Documentation index
 
-Last updated: 2026-11-27.
+Last updated: 2026-11-18.
 
 There have been **two implementations** under this project name, and confusing
 them will mislead you.
@@ -26,8 +26,6 @@ them will mislead you.
 | [DESIGN-NOTES.md](DESIGN-NOTES.md) | Decision record: what each section decided, what was rejected, and why. The spec defers here for reasoning. |
 | [LITERATURE-REVIEW.md](LITERATURE-REVIEW.md) | Prior art, per design topic, with sources. Thirteen findings. |
 | [ACQUISITION-METHODS.md](ACQUISITION-METHODS.md) | The coverage record: acquisition as methods with phases, and what is observable at each. |
-| [PRECAPTURE-ANALYST-RESEARCH.md](PRECAPTURE-ANALYST-RESEARCH.md) | **Pre-capture analyst path (D5).** The standards, the live-response collectors (UAC/Velociraptor/osquery/rkhunter), the command inventory, and why the load event is logged before `mod->init()`. |
-| [PRECAPTURE-REQUIREMENTS-VERIFICATION.md](PRECAPTURE-REQUIREMENTS-VERIFICATION.md) | **Verification of the D5 requirement set.** Goal traceability, surface coverage, contradiction review, and the verdict that `B_PRE` is bounded. |
 | [superpowers/specs/2026-11-03-final-design.md](superpowers/specs/2026-11-03-final-design.md) | **The final design.** What gets built, and what it deliberately does not do. Supersedes the 2026-09-25 spec where they differ. |
 | [superpowers/specs/2026-09-25-tripwire-lkm-design.md](superpowers/specs/2026-09-25-tripwire-lkm-design.md) | The 2026-09-25 design spec and the reasoning record. |
 | [superpowers/plans/2026-09-25-p1-detection-core.md](superpowers/plans/2026-09-25-p1-detection-core.md) | The P1 implementation plan. P2–P6 are planned later. |

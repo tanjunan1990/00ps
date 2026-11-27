@@ -1,2 +1,0 @@
-Nov 27 12:48:20 df-proj kernel: tripwire_lkm: loading out-of-tree module taints kernel.
-Nov 27 12:48:20 df-proj kernel: tripwire_lkm: module verification failed: signature and/or required key missing - tainting kernel

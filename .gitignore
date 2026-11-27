@@ -12,7 +12,6 @@ modules.order
 
 # userspace test binaries
 tests/test_policy
-tests/test_filter
 tools/tw_fill_sim
 
 # fixture output
