@@ -232,7 +232,7 @@ its evidence. If it has no evidence, it does not go in the paper.
 
 Twelve references; nine peer-reviewed (75%), three tool/standard sources. Full
 IEEE entries for the first six are already in the proposal
-([`history/Volatile_Tripwire_Project_Proposal.docx`](history/Volatile_Tripwire_Project_Proposal.docx)).
+([`../Forensics Proposal.docx`](../Forensics Proposal.docx)).
 
 | # | Source | Supports | Status |
 |---|---|---|---|
@@ -256,20 +256,21 @@ list.
 
 ---
 
-## The proposal pivot — handle it in §1, once
+## The proposal → code evolution — state it in §1, once
 
-The submitted proposal describes a **userspace eBPF detector** that would not
-create memory images. This report describes a kernel-module **anti-forensics**
-tool that deceives acquisition. Do not hide it and do not spend a paragraph
-apologising. One sentence does the work:
+The submitted proposal (PA-G8) already specifies **00ps** as a stealth-oriented
+anti-forensics tool that poisons acquisition. The only thing that changed
+between the proposal and this report is the **mechanism**: the prototype was a
+userspace eBPF detector; the deliverable moved into the kernel. Do not hide the
+form change and do not over-apologise. One sentence does the work:
 
-> The project began as the userspace detector described in the proposal; its
-> evaluation could not observe kernel-module acquisition, which is the
-> motivating case, so the design moved into the kernel and the response changed
-> from logging to deception.
+> The proposal specified 00ps as an anti-forensics tool that detects and poisons
+> volatile-data acquisition; the implementation moved that detection from a
+> userspace eBPF program into a kernel module so it could observe kernel-module
+> acquisition such as LiME.
 
-Then continue with the work as it stands. The marker can follow a stated pivot;
-they cannot follow a silent one.
+Then continue with the work as it stands. The marker can follow a stated
+evolution; they cannot follow a silent one.
 
 ---
 

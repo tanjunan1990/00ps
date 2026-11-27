@@ -13,7 +13,7 @@ not submitted.
 
 | Requirement | Artifact | Where | Owner | State |
 |---|---|---|---|---|
-| Proposal, by 27 Sep | `Volatile_Tripwire_Project_Proposal.docx` | [history/](history/README.md) | — | **confirm it was submitted** |
+| Proposal | `Forensics Proposal.docx` (PA-G8, 00ps anti-forensics) | repo root | — | **confirm it was submitted** |
 | Source code | `tw_main.c`, `tw_policy.h`, `tw_attrib.c`, `tw_canary.c`, `Makefile`, `tools/`, `tests/` | repository root | A | in tree |
 | Binaries | a `.ko` built for the named kernel, attached to a **GitHub Release**, labelled non-portable | [v0.4.0](https://github.com/tanjunan1990/vestige/releases/tag/v0.4.0) | A | published (7.0.0-1014-gcp only) |
 | User manual | [USER-MANUAL.md](USER-MANUAL.md) (export to PDF if required) | `docs/` | A | draft |
@@ -86,9 +86,11 @@ Then:
 
 - **Page count.** The IEEE template's two columns and 10 pt text make an
   overlong draft look shorter in Word than in PDF. Check the PDF.
-- **The proposal describes a different project.** Say so once, in the
-  introduction, as planned in the report outline. Do not let a marker discover
-  it by comparing documents.
+- **The proposal and the code are one project, two mechanisms.** The proposal
+  (PA-G8) is the anti-forensics tool; the code moved the detector from userspace
+  eBPF into a kernel module. State that move once in the introduction so a
+  marker comparing the proposal to the code sees the same intent, only a form
+  change.
 - **"Defeats all tools"** never appears unqualified. The coverage table is the
   claim.
 - **A failed run is a result.** If a tool could not be exercised, the report

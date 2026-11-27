@@ -54,9 +54,11 @@ EC2 experimental results — including the motivating one, **LiME was not caught
 the behavioral limitations found in its code, and the corrections the 2026-09-20
 audit made.
 
-The proposal, the full validation notes and the project briefing are preserved
-as primary sources in [history/](history/README.md). The proposal describes the
-userspace detector, not the kernel module; the report has to explain that pivot.
+The old userspace tool's validation notes and project briefing are preserved as
+primary sources in [history/](history/README.md). The proposal itself
+(`Forensics Proposal.docx`, PA-G8) describes the anti-forensics tool directly;
+the evolution to explain is the *userspace detector → kernel module* move, not a
+change of intent.
 
 Seven documents were folded into it and removed from the working tree on
 2026-09-25: `PROJECT-BRIEFING.md`, `SOURCE-AUDIT.md`,
