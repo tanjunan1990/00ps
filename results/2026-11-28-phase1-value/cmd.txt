@@ -1,0 +1,10 @@
+# Commands run for results/2026-11-28-phase1-value
+#
+# On the target host (df-proj, kernel 7.0.0-1014-gcp), from ~/vestige:
+
+make
+make -C tools -j4
+make test
+
+sudo bash tests/host/phase1_value.sh
+sudo bash tests/host/phase1_value_min.sh

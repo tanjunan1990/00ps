@@ -1,0 +1,27 @@
+﻿RUN=/var/tmp/phase1-value/2026-11-28-104858
+secret_hex=43322d415554482d544f4b454e2d3866336331643761326235653466306138633664326531623361356337653966 len=46
+CONTROL rc=0 secret=3 live=secret=present
+tripwire: value registered 46 bytes
+DEPLOYED rc=0 secret=0 banner=1 live=secret=gone
+[ 3116.703400] tripwire: out-of-tree module lime -- export response pre-armed for pid 11801
+[ 3132.400503] tripwire: copy_mc_to_kernel [success] confirmed=1 kind=success sig=0x01 content=present boundary=0 ctx=0(0x0) poisoned=32 owner=module:lime task=user:11801(insmod) ns:11801 auid=1001 ses=84 ns=4026531836/4026531832/4026531833/4026531839
+[ 3134.958606] tripwire: scrub [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=46 owner=module:lime task=user:11801(insmod) ns:11801 auid=1001 ses=84 ns=4026531836/4026531832/4026531833/4026531839
+DONE /var/tmp/phase1-value/2026-11-28-104858
+RUN=/var/tmp/phase1-value/2026-11-28-105152
+secret_hex=43322d415554482d544f4b454e2d3866336331643761326235653466306138633664326531623361356337653966 len=46
+CONTROL rc=0 secret=2 live=secret=present
+tripwire: value registered 46 bytes
+DEPLOYED rc=0 secret=0 banner=1 live=secret=gone
+[ 3292.673229] tripwire: out-of-tree module lime -- export response pre-armed for pid 12005
+[ 3307.637141] tripwire: copy_mc_to_kernel [success] confirmed=1 kind=success sig=0x01 content=present boundary=0 ctx=0(0x0) poisoned=32 owner=module:lime task=user:12005(insmod) ns:12005 auid=1001 ses=86 ns=4026531836/4026531832/4026531833/4026531839
+[ 3311.739198] tripwire: scrub [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=46 owner=module:lime task=user:12005(insmod) ns:12005 auid=1001 ses=86 ns=4026531836/4026531832/4026531833/4026531839
+DONE /var/tmp/phase1-value/2026-11-28-105152
+RUN=/var/tmp/phase1-value/2026-11-28-105437
+secret_hex=43322d415554482d544f4b454e2d3866336331643761326235653466306138633664326531623361356337653966 len=46
+CONTROL rc=0 secret=4 live=secret=present
+tripwire: value registered 46 bytes
+DEPLOYED rc=0 secret=0 banner=1 live=secret=gone
+[ 3455.475005] tripwire: out-of-tree module lime -- export response pre-armed for pid 12094
+[ 3471.810280] tripwire: copy_mc_to_kernel [success] confirmed=1 kind=success sig=0x01 content=present boundary=0 ctx=0(0x0) poisoned=32 owner=module:lime task=user:12094(insmod) ns:12094 auid=1001 ses=86 ns=4026531836/4026531832/4026531833/4026531839
+[ 3488.133209] tripwire: scrub [attempt] confirmed=0 kind=attempt sig=0x00 content=absent boundary=0 ctx=0(0x0) poisoned=46 owner=module:lime task=user:12094(insmod) ns:12094 auid=1001 ses=86 ns=4026531836/4026531832/4026531833/4026531839
+DONE /var/tmp/phase1-value/2026-11-28-105437
