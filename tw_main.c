@@ -2230,9 +2230,15 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 			tw_mark_copy_hit(a.tgid);
 		}
 		tw_mark_source_sanitized(a.tgid);
+		/* D2 combined: scrub the live source too, so redact=1 scrub=1
+		 * destroys the registered secret in live RAM (deceive + destroy).
+		 * The copy above is already deceived before this runs. */
+		scrubbed = tw_scrub_source(args->src);
 		if (!already || d.confirmed)
 			tw_record("copy_mc_to_kernel", &a, &s, &d, poisoned,
 				  d.confirmed);
+		if (scrubbed)
+			tw_record("scrub", &a, &s, &d, scrubbed, true);
 		return 0;
 	}
 
