@@ -28,3 +28,6 @@ tools/tw_fill_sim
 # SDD scratch workspace (ledger, briefs, review packages)
 .superpowers/
 dist/
+
+# AgentTeams local runtime state
+.agent-teams/
