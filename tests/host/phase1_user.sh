@@ -65,6 +65,7 @@ sleep 3; kill "$TPID" 2>/dev/null; wait "$TPID" 2>/dev/null
 dmesg > "$RUN/dep-dmesg.txt" 2>/dev/null
 rmmod tripwire_lkm 2>/dev/null
 echo "DEPLOYED rc=$RC secret=$(cpat 9a "$RUN/deployed.lime") decoy=$(cpat 1b "$RUN/deployed.lime") banner=$(banner "$RUN/deployed.lime") live=$(grep '^secret=' "$RUN/dep.log" | tail -1)" | tee -a "$RUN/run.out"
+rm -f "$RUN/deployed.lime"
 grep -E 'scrub \[|confirmed=1|pre-armed' "$RUN/dep-dmesg.txt" | tail -4 | tee -a "$RUN/run.out"
 
 cleanup; dropcaches
