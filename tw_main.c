@@ -283,6 +283,12 @@ static DEFINE_SPINLOCK(tw_kreg_lock);
  * TW_VALUE_MAX bytes so the scan can take a safe stack snapshot under the
  * lock.  The canary is the fixed special case; this is the general one. */
 #define TW_VALUE_MAX 256
+/* Shortest prefix/suffix accepted at a page edge.  A value split between two
+ * physical pages is whole in neither copy, so a whole-value scan sees it in
+ * neither; the edge scan replaces whichever half is present.  16 bytes keeps a
+ * random page edge from matching (2^-128) and still catches any split of a
+ * value longer than 32 bytes: max(k, plen-k) >= plen/2 >= 16. */
+#define TW_VALUE_MIN_EDGE 16
 struct tw_value {
 	u8 bytes[TW_VALUE_MAX];
 	size_t len;
@@ -639,9 +645,46 @@ static size_t tw_redact_marker(void *buf, size_t good)
 }
 
 
+/* Replace the part of the registered value that is split across this page's
+ * boundary: the longest prefix of the value at the tail, and the longest
+ * suffix of it at the head.  A value split between two physical pages is whole
+ * in neither copy, so a whole-value scan finds it in neither; replacing each
+ * half means the two page copies can no longer be joined back into the value.
+ * Writes in place and returns the bytes written.  Runs at
+ * TW_VALUE_MIN_EDGE bytes or longer, so a random page edge does not match.
+ * Shared by the copy scan (deceive) and the live scan (destroy). */
+static size_t tw_value_edges(u8 *p, size_t good, const u8 *pat, size_t plen)
+{
+	size_t k, top, n = 0;
+
+	if (plen <= TW_VALUE_MIN_EDGE || good < TW_VALUE_MIN_EDGE)
+		return 0;
+	top = min_t(size_t, plen - 1, good);
+
+	/* tail: p[good-k .. good) == pat[0 .. k) */
+	for (k = top; k >= TW_VALUE_MIN_EDGE; k--) {
+		if (tw_memcmp_eq(p + good - k, pat, k)) {
+			tw_fill_masked(p + good - k, p + good - k, k,
+				       tw_fill_seed_next());
+			n += k;
+			break;
+		}
+	}
+	/* head: p[0 .. k) == pat[plen-k .. plen) */
+	for (k = top; k >= TW_VALUE_MIN_EDGE; k--) {
+		if (tw_memcmp_eq(p, pat + plen - k, k)) {
+			tw_fill_masked(p, p, k, tw_fill_seed_next());
+			n += k;
+			break;
+		}
+	}
+	return n;
+}
+
 /* Value-based deceive: rewrite every whole occurrence of the registered value
- * in the copied page.  Takes a stack snapshot under the lock so a concurrent
- * "0"/re-register cannot change the bytes mid-scan. */
+ * in the copied page, plus the half of a value that is split across a page
+ * boundary.  Takes a stack snapshot under the lock so a concurrent "0"/
+ * re-register cannot change the bytes mid-scan. */
 static size_t tw_redact_value(void *buf, size_t good)
 {
 	u8 pat[TW_VALUE_MAX];
@@ -654,7 +697,7 @@ static size_t tw_redact_value(void *buf, size_t good)
 	memcpy(pat, tw_value.bytes, plen);
 	spin_unlock_irqrestore(&tw_value_lock, flags);
 
-	if (!p || !plen || good < plen)
+	if (!p || !plen || good < TW_VALUE_MIN_EDGE)
 		return 0;
 
 	while (i + plen <= good) {
@@ -666,7 +709,7 @@ static size_t tw_redact_value(void *buf, size_t good)
 		n += plen;
 		i += plen;
 	}
-	return n;
+	return n + tw_value_edges(p, good, pat, plen);
 }
 
 /* Value-based destroy: scrub the live source page wherever it carries the
@@ -688,10 +731,19 @@ static size_t tw_scrub_value(const void *src, size_t good)
 	memcpy(pat, tw_value.bytes, plen);
 	spin_unlock_irqrestore(&tw_value_lock, flags);
 
-	if (!plen || good < plen)
+	if (!plen || good < TW_VALUE_MIN_EDGE)
 		return 0;
 
 	page = virt_to_page((void *)src);
+	/* Only descendant (anonymous) pages are rewritten.  A kernel page is
+	 * copied and its *copy* is redacted by tw_redact_value(), but it is
+	 * never written back: the registered pattern itself lives in this
+	 * module's .bss, so scrubbing the copy of that page would erase the
+	 * very bytes every later page is matched against, and a kernel stack
+	 * page holds the scan snapshot while it runs.  The destroy target is a
+	 * process heap, which is anonymous. */
+	if (!PageAnon(page))
+		return 0;
 	k = kmap_local_page(page);
 	while (i + plen <= good) {
 		if (((u8 *)k)[i] != pat[0] ||
@@ -704,6 +756,7 @@ static size_t tw_scrub_value(const void *src, size_t good)
 		n += plen;
 		i += plen;
 	}
+	n += tw_value_edges(k, good, pat, plen);
 	kunmap_local(k);
 	return n;
 }
