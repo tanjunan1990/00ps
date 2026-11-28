@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """c2_drop.py -- a minimal command-and-control / drop-site service.
 
-The incriminating secret is the C2 auth token, held in this process's memory as
-a mutable bytearray so the value-based scrub can destroy it live.  The
-self-report line "secret=present/gone" compares the live token against a hash
-taken at startup; the hash is not the secret, so it survives the scrub and gives
-an honest read on whether the live token is still intact (destroy check).
+The incriminating token is hex-decoded straight into a bytearray, so the
+plaintext never exists as a .rodata literal, in argv, in a file, or in a
+temporary bytes object -- only in this one heap object.  The self-report hashes
+the bytearray in place (no bytes() copy), so the plaintext has a single live
+home and the value-based scrub can destroy it cleanly.
 """
 import hashlib
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-SECRET = bytearray(b"C2-AUTH-TOKEN-8f3c1d7a2b5e4f0a8c6d2e1b3a5c7e9f")
-EXPECT = hashlib.sha256(bytes(SECRET)).hexdigest()
+HEX = "43322d415554482d544f4b454e2d3866336331643761326235653466306138633664326531623361356337653966"
+SECRET = bytearray.fromhex(HEX)
+EXPECT = hashlib.sha256(SECRET).hexdigest()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -32,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def reporter():
     while True:
-        alive = hashlib.sha256(bytes(SECRET)).hexdigest() == EXPECT
+        alive = hashlib.sha256(SECRET).hexdigest() == EXPECT
         print("secret=" + ("present" if alive else "gone"), flush=True)
         time.sleep(1)
 

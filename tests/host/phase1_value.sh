@@ -15,9 +15,9 @@ echo "RUN=$RUN" | tee "$RUN/run.out"
 [ -f "$SENSOR" ] || { echo NO_SENSOR; exit 2; }
 [ -f "$LIME" ] || { echo NO_LIME; exit 2; }
 
-# The secret is kept as HEX so the harness's own copy survives the value-based
-# live scrub; the raw bytes are decoded only transiently when counting the dump.
-HEX=$(python3 -c 'print("C2-AUTH-TOKEN-8f3c1d7a2b5e4f0a8c6d2e1b3a5c7e9f".encode().hex())')
+# The secret is kept only as HEX (the plaintext never appears in this harness);
+# the raw bytes are decoded transiently only when counting the dump.
+HEX="43322d415554482d544f4b454e2d3866336331643761326235653466306138633664326531623361356337653966"
 echo "secret_hex=$HEX len=$(( ${#HEX} / 2 ))" | tee -a "$RUN/run.out"
 
 cmark() {  # count raw-secret occurrences in a dump, given the hex

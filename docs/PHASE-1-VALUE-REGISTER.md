@@ -33,18 +33,21 @@ secret. The copy hook fires, the value is registered, and the scan redacts it.
 
 ## Open issue — the Python C2/drop-site fixture
 
-`tests/host/c2_drop.py` + `tests/host/phase1_value.sh` do **not** yet fully
-pass: the secret (`C2-AUTH-TOKEN-…`, 46 bytes) appears in ~16 places (the `.py`
-source page-cache, the service's `bytearray`, its `co_consts`, the `.sh` harness,
-freed temporaries), and the deployed dump still shows ~12 copies with the live
-`bytearray` intact.
+`tests/host/c2_drop.py` + `tests/host/phase1_value.sh` now hex-decode the secret
+and hold it in a single `bytearray` (no `.rodata`/argv/temporary copies). This cut
+the stray copies from ~16 → 5 in control, and the deployed residual from ~12 → 1:
 
-The minimal test proves the *scan + redaction* is correct; the remaining gap is
-multi-copy coverage — the secret leaks into several pages and some are not
-redacted. This is the same "stray copy" problem solved earlier for user-space
-identity targeting by hex-decoding the secret and holding it in one place; the
-fixture needs the same treatment (hex-decode, no temporaries) before the real
-C2-service demo is clean. Not yet committed as passing.
+| | copies in dump | live |
+|---|---|---|
+| control (unloaded) | 5 | present |
+| deployed (`redact=1 scrub=1` + `value_register`) | 1 | present |
+
+The remaining single copy is the **live `bytearray`** itself (held in a Python
+`pymalloc` pool page), which the content-scan is not scrubbing even though it
+scrubs the other (freed) copies. The minimal single-page test proves the scan +
+redaction are correct; the residual is specific to the live Python heap object
+(shared pool page), and needs further investigation before the real C2-service
+demo is fully clean. Not yet marked passing.
 
 ## Files
 
