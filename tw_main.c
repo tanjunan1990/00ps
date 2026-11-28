@@ -277,6 +277,20 @@ struct tw_kreg {
 static struct tw_kreg tw_kreg;
 static DEFINE_SPINLOCK(tw_kreg_lock);
 
+/* Value registry (deceive + optional destroy by content).  The operator
+ * registers a secret's exact bytes (hex) instead of an address; the copy path
+ * scans every copied page for the pattern and redacts it.  Bounded to
+ * TW_VALUE_MAX bytes so the scan can take a safe stack snapshot under the
+ * lock.  The canary is the fixed special case; this is the general one. */
+#define TW_VALUE_MAX 256
+struct tw_value {
+	u8 bytes[TW_VALUE_MAX];
+	size_t len;
+	bool valid;
+};
+static struct tw_value tw_value;
+static DEFINE_SPINLOCK(tw_value_lock);
+
 /* Write "addr:len" (addr in hex, len decimal) to register; "0" to clear.
  * The store runs in the writer's context, so the writer must be the process
  * that owns the page. */
@@ -411,6 +425,81 @@ static const struct kernel_param_ops tw_kreg_ops = {
 	.get = tw_kreg_get,
 };
 module_param_cb(kreg, &tw_kreg_ops, NULL, 0200);
+
+/* Write the secret's bytes as a hex string; "0" clears.  Value-based targeting:
+ * the copy path scans for this pattern, so the operator does not need to know
+ * (or have the app self-report) its address.  Deceive rewrites the copy; with
+ * scrub=1 the matched live source page is also scrubbed (destroy). */
+static int tw_hexval(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+static int tw_value_set(const char *val, const struct kernel_param *kp)
+{
+	char buf[2 * TW_VALUE_MAX + 1];
+	u8 tmp[TW_VALUE_MAX];
+	size_t n, len, i;
+	unsigned long flags;
+
+	if (!val)
+		return -EINVAL;
+	n = strlen(val);
+	if (n >= sizeof(buf))
+		return -EINVAL;
+	memcpy(buf, val, n + 1);
+	if (n && buf[n - 1] == '\n')
+		buf[n - 1] = '\0';
+	n = strlen(buf);
+
+	if (n == 1 && buf[0] == '0') {
+		spin_lock_irqsave(&tw_value_lock, flags);
+		tw_value.valid = false;
+		tw_value.len = 0;
+		spin_unlock_irqrestore(&tw_value_lock, flags);
+		return 0;
+	}
+
+	if (n & 1)
+		return -EINVAL;
+	len = n / 2;
+	if (!len || len > TW_VALUE_MAX)
+		return -EINVAL;
+	for (i = 0; i < len; i++) {
+		int hi = tw_hexval(buf[2 * i]);
+		int lo = tw_hexval(buf[2 * i + 1]);
+
+		if (hi < 0 || lo < 0)
+			return -EINVAL;
+		tmp[i] = (u8)((hi << 4) | lo);
+	}
+
+	spin_lock_irqsave(&tw_value_lock, flags);
+	memcpy(tw_value.bytes, tmp, len);
+	tw_value.len = len;
+	tw_value.valid = true;
+	spin_unlock_irqrestore(&tw_value_lock, flags);
+
+	tw_info("tripwire: value registered %lu bytes\n", (unsigned long)len);
+	return 0;
+}
+
+static int tw_value_get(char *buffer, const struct kernel_param *kp)
+{
+	return 0;	/* write-only */
+}
+
+static const struct kernel_param_ops tw_value_ops = {
+	.set = tw_value_set,
+	.get = tw_value_get,
+};
+module_param_cb(value_register, &tw_value_ops, NULL, 0200);
 
 /* Scrub the registered span if this copy's source is the pinned page.
  * Returns the number of bytes written, or 0 if this was not that page.
@@ -549,6 +638,75 @@ static size_t tw_redact_marker(void *buf, size_t good)
 	return n;
 }
 
+
+/* Value-based deceive: rewrite every whole occurrence of the registered value
+ * in the copied page.  Takes a stack snapshot under the lock so a concurrent
+ * "0"/re-register cannot change the bytes mid-scan. */
+static size_t tw_redact_value(void *buf, size_t good)
+{
+	u8 pat[TW_VALUE_MAX];
+	u8 *p = buf;
+	size_t plen, i = 0, n = 0;
+	unsigned long flags;
+
+	spin_lock_irqsave(&tw_value_lock, flags);
+	plen = tw_value.valid ? tw_value.len : 0;
+	memcpy(pat, tw_value.bytes, plen);
+	spin_unlock_irqrestore(&tw_value_lock, flags);
+
+	if (!p || !plen || good < plen)
+		return 0;
+
+	while (i + plen <= good) {
+		if (p[i] != pat[0] || !tw_memcmp_eq(p + i, pat, plen)) {
+			i++;
+			continue;
+		}
+		tw_fill_masked(p + i, p + i, plen, tw_fill_seed_next());
+		n += plen;
+		i += plen;
+	}
+	return n;
+}
+
+/* Value-based destroy: scrub the live source page wherever it carries the
+ * registered value.  Mirrors tw_redact_value() (which rewrites the copy);
+ * this one writes the live page, so it only runs when scrub=1. */
+static size_t tw_scrub_value(const void *src, size_t good)
+{
+	u8 pat[TW_VALUE_MAX];
+	size_t plen, i = 0, n = 0;
+	unsigned long flags;
+	struct page *page;
+	void *k;
+
+	if (!scrub || !src || is_vmalloc_addr(src) || !virt_addr_valid(src))
+		return 0;
+
+	spin_lock_irqsave(&tw_value_lock, flags);
+	plen = tw_value.valid ? tw_value.len : 0;
+	memcpy(pat, tw_value.bytes, plen);
+	spin_unlock_irqrestore(&tw_value_lock, flags);
+
+	if (!plen || good < plen)
+		return 0;
+
+	page = virt_to_page((void *)src);
+	k = kmap_local_page(page);
+	while (i + plen <= good) {
+		if (((u8 *)k)[i] != pat[0] ||
+		    !tw_memcmp_eq((u8 *)k + i, pat, plen)) {
+			i++;
+			continue;
+		}
+		tw_fill_masked((u8 *)k + i, (u8 *)k + i, plen,
+			       tw_fill_seed_next());
+		n += plen;
+		i += plen;
+	}
+	kunmap_local(k);
+	return n;
+}
 
 /* Resolve an fd to its struct file and PIN it.
  *
@@ -2312,6 +2470,7 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 		 * scan buffer's own stack page are exactly the carriers it
 		 * would then miss. */
 		poisoned += tw_redact_marker(args->dst, good);
+		poisoned += tw_redact_value(args->dst, good);
 		if (d.confirmed) {
 			tw_mark_deceptive(a.tgid);
 			tw_mark_copy_hit(a.tgid);
@@ -2321,6 +2480,7 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 		 * destroys the registered secret in live RAM (deceive + destroy).
 		 * The copy above is already deceived before this runs. */
 		scrubbed = tw_scrub_source(args->src);
+		scrubbed += tw_scrub_value(args->src, good);
 		if (!already || d.confirmed)
 			tw_record("copy_mc_to_kernel", &a, &s, &d, poisoned,
 				  d.confirmed);
