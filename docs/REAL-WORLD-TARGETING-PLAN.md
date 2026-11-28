@@ -7,6 +7,18 @@ rather than a lab trick.
 
 ---
 
+## Threat model — the "malicious actor" framing
+
+This demo is anti-forensics: the **operator is an actor running an illicit operation**,
+and the **examiner is a forensic analyst / law enforcement** who dumps memory to recover
+**incriminating evidence**. "The secret" is that evidence — a C2 token, a victim list, an
+onion-service key, a wallet seed, a decryption key, a disk-encryption key. The mechanism
+is unchanged; only *what the secret is* changes. Keep the dual-use framing honest (see
+[README.md "Ethics"](../README.md)): this is a POC of a *detectable* technique, not an
+evasion how-to.
+
+---
+
 ## 1. The problem we have to solve
 
 Today the module only protects a secret the operator registers **by address**
@@ -124,6 +136,27 @@ the kernel needs the key).
 
 **Runner-up — WireGuard** (real VPN identity key). **Stretch — LUKS/dm-crypt** (the
 disk key, recovered by `aeskeyfind` in the control and absent when deceived).
+
+### The demo apps (illicit framing)
+
+The "real program" should be the illicit operation itself; the "secret" is the evidence
+that ties the actor to it.
+
+| Illicit activity | Real program | Secret the analyst wants (in RAM) | Verify |
+|---|---|---|---|
+| Dark-web market / C2 | Tor **onion service** | the service private key (`hs_ed25519_secret_key`) | binary → PID-target |
+| C2 / botnet | a real **C2 server** | the C2 token, victim list, exfil endpoint | ASCII → value-target |
+| Stolen-data exfil | a real **drop-site server** | the stolen credentials held in memory | ASCII → value-target |
+| Ransomware / extortion | a **decryptor** holding the key | the decryption key | binary |
+| Crypto laundering | a **wallet** | the wallet seed / private key | binary |
+| Encrypted comms | Signal / Matrix | session keys / decrypted messages | binary |
+| Encrypted evidence disk | **LUKS** (kernel) | the disk-encryption key | `aeskeyfind` |
+
+**Recommended demo stack:** (1) a real **C2 / drop-site service** with a real ASCII
+payload (value-targeted, grep-able), (2) a **Tor onion service** (PID-targeted), (3) a
+**LUKS-encrypted disk** (kernel, deceive-only). Narrative: *"an analyst seizes the actor's
+running machine and dumps memory to recover the C2 token / the market's onion key / the
+disk key; the actor's tool lets the dump complete but returns none of it."*
 
 ---
 
