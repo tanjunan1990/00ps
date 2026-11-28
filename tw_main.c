@@ -99,7 +99,7 @@
 #include <linux/slab.h>
 #include <linux/sort.h>
 #include <linux/workqueue.h>
-#include <linux/pagewalk.h>
+#include <linux/maple_tree.h>
 
 #include "tw_policy.h"
 #include "tw_fill.h"
@@ -316,7 +316,7 @@ static DEFINE_SPINLOCK(tw_value_lock);
 /* registered process (nuke).                                          */
 /* ------------------------------------------------------------------ */
 
-#define TW_PID_TARGETS_MAX 64     /* registered processes (multi-process apps) */
+#define TW_PID_TARGETS_MAX 16     /* registered processes (multi-process apps) */
 #define TW_PID_SET_MAX     262144 /* cap: 1 GiB of 4 KiB pages                 */
 
 struct tw_pid_target {
@@ -554,6 +554,8 @@ module_param_cb(value_register, &tw_value_ops, NULL, 0200);
 
 /* --- §10 Layer 1 helpers -------------------------------------------- */
 
+#define TW_GUP_CHUNK 64   /* pages per get_user_pages_remote call */
+
 struct tw_pfn_build {
 	u64 *pfns;
 	size_t count;
@@ -561,93 +563,120 @@ struct tw_pfn_build {
 	bool overflow;
 };
 
-static int tw_pid_collect_pte(pte_t *pte, unsigned long addr,
-			      unsigned long next, struct mm_walk *walk)
+/* Pin the present pages of [start, end) in mm and append their PFNs. */
+static void tw_collect_range(struct mm_struct *mm, unsigned long start,
+			     unsigned long end, struct tw_pfn_build *b)
 {
-	struct tw_pfn_build *b = walk->private;
-	struct page *page;
+	struct page *pages[TW_GUP_CHUNK];
+	unsigned long addr = start;
 
-	if (!pte_present(*pte))
-		return 0;
-	page = vm_normal_page(walk->vma, addr, *pte);
-	if (!page)
-		return 0;	/* zero page / special: carries no secret */
-	if (b->count >= b->cap) {
-		b->overflow = true;
-		return -ENOSPC;
+	while (addr < end) {
+		unsigned long nr = min_t(unsigned long, TW_GUP_CHUNK,
+					 (end - addr) >> PAGE_SHIFT);
+		long ret, i;
+
+		if (!nr)
+			break;
+		ret = get_user_pages_remote(mm, addr, nr, FOLL_FORCE,
+					    pages, NULL);
+		if (ret <= 0) {
+			addr += PAGE_SIZE;
+			continue;
+		}
+		for (i = 0; i < ret; i++) {
+			if (b->count < b->cap)
+				b->pfns[b->count++] = page_to_pfn(pages[i]);
+			else
+				b->overflow = true;
+			put_page(pages[i]);
+		}
+		if (b->overflow)
+			return;
+		addr += ret << PAGE_SHIFT;
 	}
-	b->pfns[b->count++] = page_to_pfn(page);
-	return 0;
 }
 
-static const struct mm_walk_ops tw_pid_walk_ops = {
-	.pte_entry = tw_pid_collect_pte,
-};
+/* Collect the PFNs of every present page of an mm. */
+static int tw_pid_collect_mm(struct mm_struct *mm, struct tw_pfn_build *b)
+{
+	MA_STATE(mas, &mm->mm_mt, 0, 0);
+	struct vm_area_struct *vma;
+
+	mas_for_each(&mas, vma, ULONG_MAX) {
+		tw_collect_range(mm, vma->vm_start, vma->vm_end, b);
+		if (b->overflow)
+			return -ENOSPC;
+	}
+	return 0;
+}
 
 struct tw_nuke_build {
 	size_t scrubbed;
-	size_t pages;
 };
 
-static int tw_nuke_pte(pte_t *pte, unsigned long addr,
-		       unsigned long next, struct mm_walk *walk)
+/* Scrub the private anonymous pages of [start, end) in a private writable VMA. */
+static void tw_nuke_range(struct mm_struct *mm, struct vm_area_struct *vma,
+			  unsigned long start, unsigned long end,
+			  struct tw_nuke_build *b)
 {
-	struct vm_area_struct *vma = walk->vma;
-	struct tw_nuke_build *b = walk->private;
-	struct tw_destroy_in in;
-	struct page *page;
-	void *k;
+	struct page *pages[TW_GUP_CHUNK];
+	unsigned long addr = start;
 
-	if (!pte_present(*pte))
-		return 0;
-	page = vm_normal_page(vma, addr, *pte);
-	if (!page)
-		return 0;	/* zero page / special: nothing to scrub */
+	while (addr < end) {
+		unsigned long nr = min_t(unsigned long, TW_GUP_CHUNK,
+					 (end - addr) >> PAGE_SHIFT);
+		long ret, i;
 
-	memset(&in, 0, sizeof(in));
-	in.file_backed = vma->vm_file != NULL;
-	in.shared = (vma->vm_flags & VM_SHARED) != 0;
-	in.writable = (vma->vm_flags & VM_WRITE) != 0;
-	in.present_write = pte_write(*pte);
-	in.anon = PageAnon(page);
-	in.mapcount_one = page_mapcount(page) == 1;
-	in.thp = PageCompound(page);
-	in.zero_page = false;
+		if (!nr)
+			break;
+		ret = get_user_pages_remote(mm, addr, nr,
+					    FOLL_WRITE | FOLL_FORCE,
+					    pages, NULL);
+		if (ret <= 0) {
+			addr += PAGE_SIZE;
+			continue;
+		}
+		for (i = 0; i < ret; i++) {
+			struct page *page = pages[i];
+			struct tw_destroy_in in;
+			void *k;
 
-	if (!tw_policy_destroy_scope(&in))
-		return 0;
+			memset(&in, 0, sizeof(in));
+			in.file_backed = vma->vm_file != NULL;
+			in.shared = (vma->vm_flags & VM_SHARED) != 0;
+			in.writable = (vma->vm_flags & VM_WRITE) != 0;
+			in.present_write = true;
+			in.anon = PageAnon(page);
+			in.mapcount_one = folio_mapcount(page_folio(page)) == 1;
+			in.thp = PageCompound(page);
+			in.zero_page = false;
 
-	get_page(page);
-	k = kmap_local_page(page);
-	tw_fill_bytes(k, PAGE_SIZE, tw_fill_seed_next());
-	kunmap_local(k);
-	put_page(page);
-
-	b->pages++;
-	b->scrubbed++;
-	return 0;
+			if (tw_policy_destroy_scope(&in)) {
+				k = kmap_local_page(page);
+				tw_fill_bytes(k, PAGE_SIZE,
+					      tw_fill_seed_next());
+				kunmap_local(k);
+				b->scrubbed++;
+			}
+			put_page(page);
+		}
+		addr += ret << PAGE_SHIFT;
+	}
 }
 
-static const struct mm_walk_ops tw_nuke_walk_ops = {
-	.pte_entry = tw_nuke_pte,
-};
-
-/* Walk every VMA of an mm.  walk_page_range() asserts mmap_lock is held; the
- * caller takes it.  Per-VMA instead of 0..TASK_SIZE so no arch constant is
- * needed, and gaps (which hold no pages) are skipped for free. */
-static int tw_walk_vmas(struct mm_struct *mm,
-			const struct mm_walk_ops *ops, void *private)
+/* Scrub every private anonymous page of an mm (the nuke walk). */
+static void tw_nuke_mm(struct mm_struct *mm, struct tw_nuke_build *b)
 {
+	MA_STATE(mas, &mm->mm_mt, 0, 0);
 	struct vm_area_struct *vma;
-	int ret = 0;
 
-	for (vma = mm->mmap; vma; vma = vma->vm_next) {
-		ret = walk_page_range(mm, vma->vm_start, vma->vm_end,
-				      ops, private);
-		if (ret)
-			break;
+	mas_for_each(&mas, vma, ULONG_MAX) {
+		if (vma->vm_flags & VM_SHARED)
+			continue;
+		if (!(vma->vm_flags & VM_WRITE))
+			continue;
+		tw_nuke_range(mm, vma, vma->vm_start, vma->vm_end, b);
 	}
-	return ret;
 }
 
 static int tw_pfn_cmp(const void *a, const void *b)
@@ -724,6 +753,20 @@ static void tw_pid_set_clear(void)
 		kvfree(oldpfns);
 }
 
+/* Resolve a pid (in the caller's PID namespace) to a task with a reference,
+ * using only exported symbols (find_get_task_by_vpid is not exported). */
+static struct task_struct *tw_find_task(pid_t pid)
+{
+	struct task_struct *task;
+
+	rcu_read_lock();
+	task = pid_task(find_vpid(pid), PIDTYPE_PID);
+	if (task)
+		get_task_struct(task);
+	rcu_read_unlock();
+	return task;
+}
+
 /* Write a comma-separated PID list (decimal) to arm process targeting; "0"
  * clears.  The store runs in the writer's context, so the PIDs resolve in the
  * operator's PID namespace.  Each target's mm is walked once, and the union of
@@ -785,7 +828,7 @@ static int tw_pid_register_set(const char *val, const struct kernel_param *kp)
 			goto out_err;
 		}
 
-		task = find_get_task_by_vpid((pid_t)pid);
+		task = tw_find_task((pid_t)pid);
 		if (!task) {
 			ret = -ESRCH;
 			goto out_err;
@@ -805,7 +848,7 @@ static int tw_pid_register_set(const char *val, const struct kernel_param *kp)
 		ntargets++;
 
 		mmap_read_lock(mm);
-		wr = tw_walk_vmas(mm, &tw_pid_walk_ops, &b);
+		wr = tw_pid_collect_mm(mm, &b);
 		mmap_read_unlock(mm);
 		mmput(mm);
 		put_task_struct(task);
@@ -904,7 +947,7 @@ static void tw_nuke_run(struct work_struct *work)
 	for (i = 0; i < n; i++) {
 		struct task_struct *task;
 		struct mm_struct *mm;
-		struct tw_nuke_build b = { .scrubbed = 0, .pages = 0 };
+		struct tw_nuke_build b = { .scrubbed = 0 };
 
 		if (!snap[i].pid)
 			continue;
@@ -918,7 +961,7 @@ static void tw_nuke_run(struct work_struct *work)
 		if (!mm)
 			continue;
 		mmap_read_lock(mm);
-		tw_walk_vmas(mm, &tw_nuke_walk_ops, &b);
+		tw_nuke_mm(mm, &b);
 		mmap_read_unlock(mm);
 		mmput(mm);
 		tw_info("tripwire: nuke scrubbed %zu pages (pid %d)\n",
@@ -2977,10 +3020,11 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 				.anon_user_page = false,
 			};
 
-			if (tw_policy_layer_redact(&lin))
-				poisoned += tw_fill_masked(args->dst, args->dst,
-							   good,
-							   tw_fill_seed_next());
+			if (tw_policy_layer_redact(&lin)) {
+				tw_fill_masked(args->dst, args->dst, good,
+					       tw_fill_seed_next());
+				poisoned += good;
+			}
 		}
 		if (d.confirmed) {
 			tw_mark_deceptive(a.tgid);
