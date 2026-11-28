@@ -264,6 +264,19 @@ struct tw_scrub_reg {
 static struct tw_scrub_reg tw_scrub_reg;
 static DEFINE_SPINLOCK(tw_scrub_lock);
 
+/* Kernel-space secret registry (deceive-only).  Mirrors tw_scrub_reg but
+ * never pins and never writes the live page: the page is owned by the
+ * kernel (slab / direct map), so we only rewrite its *copy* in the dump.
+ * tw_redact_copy() matches it by struct page identity, like the canary. */
+struct tw_kreg {
+	struct page *page;
+	unsigned long offset;
+	size_t len;
+	bool valid;
+};
+static struct tw_kreg tw_kreg;
+static DEFINE_SPINLOCK(tw_kreg_lock);
+
 /* Write "addr:len" (addr in hex, len decimal) to register; "0" to clear.
  * The store runs in the writer's context, so the writer must be the process
  * that owns the page. */
@@ -335,6 +348,70 @@ static const struct kernel_param_ops tw_scrub_ops = {
 };
 module_param_cb(scrub_register, &tw_scrub_ops, NULL, 0200);
 
+/* Write "<kernel_va_hex>:<len>" to register a kernel-space secret page; "0"
+ * to clear.  No pin_user_pages: kernel pages are always resident and we only
+ * rewrite their *copy* in the dump (deceive), never the live page. */
+static int tw_kreg_set(const char *val, const struct kernel_param *kp)
+{
+	char buf[64];
+	unsigned long addr, len, flags;
+	struct page *page;
+	char *sep;
+	size_t n;
+
+	if (!val)
+		return -EINVAL;
+	n = strlen(val);
+	if (n >= sizeof(buf))
+		return -EINVAL;
+	memcpy(buf, val, n + 1);
+	if (n && buf[n - 1] == '\n')
+		buf[n - 1] = '\0';
+
+	if (buf[0] == '0' && buf[1] == '\0') {
+		spin_lock_irqsave(&tw_kreg_lock, flags);
+		tw_kreg.page = NULL;
+		tw_kreg.valid = false;
+		spin_unlock_irqrestore(&tw_kreg_lock, flags);
+		return 0;
+	}
+
+	sep = strchr(buf, ':');
+	if (!sep)
+		return -EINVAL;
+	*sep = '\0';
+	if (kstrtoul(buf, 16, &addr) || kstrtoul(sep + 1, 0, &len))
+		return -EINVAL;
+	if (!len || len > PAGE_SIZE ||
+	    (addr & ~PAGE_MASK) + len > PAGE_SIZE)
+		return -EINVAL;
+	/* Direct-map (linear) kernel addresses only: slab / kmalloc pages. */
+	if (!virt_addr_valid((void *)addr) || is_vmalloc_addr((void *)addr))
+		return -EINVAL;
+	page = virt_to_page((void *)addr);
+
+	spin_lock_irqsave(&tw_kreg_lock, flags);
+	tw_kreg.page = page;
+	tw_kreg.offset = addr & ~PAGE_MASK;
+	tw_kreg.len = len;
+	tw_kreg.valid = true;
+	spin_unlock_irqrestore(&tw_kreg_lock, flags);
+
+	tw_info("tripwire: kreg registered %lu bytes at 0x%lx\n", len, addr);
+	return 0;
+}
+
+static int tw_kreg_get(char *buffer, const struct kernel_param *kp)
+{
+	return 0;	/* write-only */
+}
+
+static const struct kernel_param_ops tw_kreg_ops = {
+	.set = tw_kreg_set,
+	.get = tw_kreg_get,
+};
+module_param_cb(kreg, &tw_kreg_ops, NULL, 0200);
+
 /* Scrub the registered span if this copy's source is the pinned page.
  * Returns the number of bytes written, or 0 if this was not that page.
  * Called after the copy, so the page is still mapped; the pin keeps it
@@ -404,6 +481,16 @@ static size_t tw_redact_copy(const void *src, void *dst, size_t good)
 				break;
 			}
 		}
+	}
+
+	/* 3. a registered kernel page (slab/direct-map secret): deceive only. */
+	if (!len) {
+		spin_lock_irqsave(&tw_kreg_lock, flags);
+		if (tw_kreg.valid && tw_kreg.page == page) {
+			offset = tw_kreg.offset;
+			len = tw_kreg.len;
+		}
+		spin_unlock_irqrestore(&tw_kreg_lock, flags);
 	}
 
 	if (!len || offset >= good)
@@ -2943,6 +3030,16 @@ static void __exit tw_exit(void)
 		spin_unlock_irqrestore(&tw_scrub_lock, flags);
 		if (page)
 			unpin_user_page(page);
+	}
+
+	/* Kernel-secret registry holds no pin; just clear it. */
+	{
+		unsigned long flags;
+
+		spin_lock_irqsave(&tw_kreg_lock, flags);
+		tw_kreg.page = NULL;
+		tw_kreg.valid = false;
+		spin_unlock_irqrestore(&tw_kreg_lock, flags);
 	}
 
 	tw_info("tripwire: unloaded\n");
