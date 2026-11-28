@@ -85,6 +85,7 @@ dmesg | grep -o 'tripwire: kreg registered [0-9]* bytes at 0x[0-9a-f]*' | tail -
 insmod "$LIME" path="$RUN/deployed.lime" format=lime
 rmmod lime 2>/dev/null || true
 echo "DEPLOYED marker=$(cmark "$RUN/deployed.lime") banner=$(grep -a -m1 -c 'Linux version' "$RUN/deployed.lime")" | tee -a "$RUN/run.out"
+rm -f "$RUN/deployed.lime"
 
 cleanup; dropcaches
 echo "DONE $RUN" | tee -a "$RUN/run.out"
