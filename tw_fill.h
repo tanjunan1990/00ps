@@ -170,43 +170,4 @@ static inline void tw_fill_bytes(u8 *dst, size_t n, u64 seed)
 	}
 }
 
-/*
- * Fill only the non-zero bytes of src, preserving src's zero map exactly.
- *
- * Most real pages are not all-zero or all-data: they are data with holes
- * (unused struct fields, padding, partially filled buffers).  Replacing a
- * whole page loses those holes and moves the image's zero fraction; preserving
- * them keeps both the zero fraction and the zero-run structure, which are the
- * structural checks that separate a real dump from a fake.  A zero byte
- * carries no information, so keeping it leaks nothing.
- *
- * A decoy byte that happens to be zero must not be written at a non-zero
- * position: that would add a false hole.  It is replaced with a benign
- * printable byte instead.
- */
-static inline void tw_fill_masked(u8 *dst, const u8 *src, size_t n, u64 seed)
-{
-	u8 tmp[256];
-	u64 s = seed;
-	size_t off = 0, i;
-
-	while (off < n) {
-		size_t c = (n - off) < sizeof(tmp) ? (n - off) : sizeof(tmp);
-
-		tw_fill_block(tmp, c, s);
-		s = tw_fill_next(&s);
-		for (i = 0; i < c; i++) {
-			u8 d = tmp[i];
-			u8 z = src[off + i];
-
-			if (!z)
-				d = 0;
-			else if (!d)
-				d = 0x41;	/* 'A': keep the hole map exact */
-			dst[off + i] = d;
-		}
-		off += c;
-	}
-}
-
 #endif /* TW_FILL_H */

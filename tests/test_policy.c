@@ -328,43 +328,62 @@ static void test_canary_split_at_a_non_boundary_alignment(void)
 }
 
 /*
- * The copy-time response (LiME compress=1 fix).
- *
- * The rewrite has to happen before the collector's own digest and deflate,
- * so the decision is made from the copied page, not from the export buffer.
- * A marked actor is rewritten whether or not the marker is in this page; an
- * unmarked actor is rewritten only on a content match.  An unreadable page is
- * never a match (design §13: unreadable is not absent, and neither is a
- * licence to rewrite).
+ * §9 — the nuke trigger: run STOP→SCRUB→KILL exactly once, only when an
+ * out-of-tree OR unsigned module is loading and the operator armed PIDs.
  */
-static void test_sanitize_copy(void)
+static void test_policy_nuke(void)
 {
-	TW_CHECK(tw_policy_sanitize_copy(true, TW_CONTENT_ABSENT),
-		 "a pre-marked actor's page is rewritten without a match");
-	TW_CHECK(tw_policy_sanitize_copy(true, TW_CONTENT_UNREADABLE),
-		 "a pre-marked actor's unreadable page is still rewritten");
-	TW_CHECK(tw_policy_sanitize_copy(false, TW_CONTENT_PRESENT),
-		 "a canary hit rewrites an unmarked actor's page");
-	TW_CHECK(!tw_policy_sanitize_copy(false, TW_CONTENT_ABSENT),
-		 "no mark and no match leaves the page alone");
-	TW_CHECK(!tw_policy_sanitize_copy(false, TW_CONTENT_UNREADABLE),
-		 "an unreadable page is not rewritten on its own");
+	struct tw_nuke_in in = {
+		.module_load_flagged = false,
+		.pid_armed = false,
+		.already_nuked = false,
+	};
+
+	TW_CHECK(!tw_policy_nuke(&in), "no flag and no arm: no nuke");
+	in.module_load_flagged = true;
+	TW_CHECK(!tw_policy_nuke(&in),
+		 "a flagged module without an armed PID does not nuke");
+	in.pid_armed = true;
+	TW_CHECK(tw_policy_nuke(&in),
+		 "a flagged module + armed PIDs triggers the nuke");
+	in.already_nuked = true;
+	TW_CHECK(!tw_policy_nuke(&in),
+		 "the nuke is one-shot: an already-nuked load never fires again");
 }
 
-static void test_zero_block_class(void)
+/*
+ * §10 — the critical-PID guard: any refuse input blocks both arm and kill.
+ */
+static void test_nuke_refuse(void)
 {
-	u8 b[128];
+	struct tw_guard_in in;
 
-	memset(b, 0, sizeof(b));
-	TW_CHECK(tw_bytes_all_zero(b, sizeof(b)), "an all-zero block is detected");
-	TW_CHECK(tw_policy_fill_class(b, sizeof(b)) == TW_FILL_PASS,
-		 "an all-zero block is passed through (it carries no information)");
+	memset(&in, 0, sizeof(in));
+	TW_CHECK(!tw_policy_nuke_refuse(&in), "an ordinary process is not refused");
 
-	b[127] = 1;
-	TW_CHECK(!tw_bytes_all_zero(b, sizeof(b)),
-		 "one non-zero byte makes the block non-zero");
-	TW_CHECK(tw_policy_fill_class(b, sizeof(b)) == TW_FILL_DECOY,
-		 "a non-zero block is replaced with plausible content");
+	in.tgid_le_one = true;
+	TW_CHECK(tw_policy_nuke_refuse(&in), "init/idle (tgid <= 1) is refused");
+	in.tgid_le_one = false;
+
+	in.kernel_thread = true;
+	TW_CHECK(tw_policy_nuke_refuse(&in), "a kernel thread is refused");
+	in.kernel_thread = false;
+
+	in.no_mm = true;
+	TW_CHECK(tw_policy_nuke_refuse(&in), "a task with no mm is refused");
+	in.no_mm = false;
+
+	in.operator_ancestor = true;
+	TW_CHECK(tw_policy_nuke_refuse(&in),
+		 "an ancestor of the operator is refused");
+	in.operator_ancestor = false;
+
+	in.critical_comm = true;
+	TW_CHECK(tw_policy_nuke_refuse(&in),
+		 "a critical comm (init/systemd/sshd/...) is refused");
+	in.critical_comm = false;
+
+	TW_CHECK(!tw_policy_nuke_refuse(&in), "all clear again: not refused");
 }
 
 static void test_fill_deterministic_and_varied(void)
@@ -446,32 +465,6 @@ static void test_fill_never_emits_a_marker(void)
 	TW_CHECK(found == 0, "no generated page contains a 32-byte marker");
 }
 
-/* A real page is data with holes, not one texture.  The masked fill must keep
- * the hole map exactly: a zero source byte stays zero, and a non-zero source
- * byte never becomes a zero (a false hole is a structural tell). */
-static void test_masked_preserves_zero_map(void)
-{
-	u8 src[TW_FILL_PAGE], dst[TW_FILL_PAGE];
-	size_t i, zeros = 0, bad_zero = 0, bad_data = 0;
-
-	for (i = 0; i < sizeof(src); i++)
-		src[i] = (i % 7 == 0) ? 0 : (u8)((i * 31 + 1) | 1);
-
-	tw_fill_masked(dst, src, sizeof(src), 0x77ULL);
-	for (i = 0; i < sizeof(src); i++) {
-		if (!src[i]) {
-			zeros++;
-			if (dst[i])
-				bad_zero++;
-		} else if (!dst[i]) {
-			bad_data++;
-		}
-	}
-	TW_CHECK(zeros > 0, "the test page has zero holes");
-	TW_CHECK(bad_zero == 0, "a zero source byte stays zero (hole map preserved)");
-	TW_CHECK(bad_data == 0, "a non-zero source byte stays non-zero (no false holes)");
-}
-
 int main(void)
 {
 	/* No hand-maintained test count: TW_DONE() prints the plan line from
@@ -493,13 +486,12 @@ int main(void)
 	test_content_unreadable_is_not_absent();
 	test_short_write_must_still_be_scanned();
 	test_canary_split_at_a_non_boundary_alignment();
-	test_sanitize_copy();
-	test_zero_block_class();
+	test_policy_nuke();
+	test_nuke_refuse();
 	test_fill_deterministic_and_varied();
 	test_fill_plausible_page();
 	test_fill_never_emits_banner();
 	test_fill_never_emits_a_marker();
-	test_masked_preserves_zero_map();
 
 	TW_DONE();
 }

@@ -83,6 +83,7 @@
 #endif
 #include <linux/spinlock.h>
 #include <linux/jiffies.h>
+#include <linux/delay.h>
 #include <linux/ratelimit.h>
 #include <linux/bitops.h>
 #include <linux/minmax.h>
@@ -211,15 +212,6 @@ MODULE_PARM_DESC(conceal,
 		 "1 = unlink from /proc/modules and /sys/module and silence the manifest (experimental; rmmod stops working; default 0)");
 #define tw_info(fmt, ...) do { if (!conceal) pr_info(fmt, ##__VA_ARGS__); } while (0)
 
-/* §7.3 plausible filler.  On by default: uniform random bytes are the
- * measurable tell (entropy 8.0 vs ~1.2-3.0, 0.4% zeros vs 40-90%, and a
- * compressed dump 2.2x the control).  plausible=0 keeps the old random
- * response for a control run. */
-static bool plausible = true;
-module_param(plausible, bool, 0644);
-MODULE_PARM_DESC(plausible,
-		 "1 = fill contained blocks with plausible memory content (default); 0 = random");
-
 /* One seed per load, advanced per block so pages differ but the stream is
  * reproducible from the load seed for a given run. */
 static u64 tw_fill_seed;
@@ -233,91 +225,15 @@ static u64 tw_fill_seed_next(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* §7.4 source scrub -- D2, default off                                */
+/* §10 Layer 1 — process targeting (nuke only).                        */
 /*                                                                     */
-/* The registered-page form is the only defensible one: the process    */
-/* that owns the page writes "addr:len" to the scrub_register          */
-/* parameter, so the store runs in that process's context and          */
-/* pin_user_pages_fast() pins the page it actually owns.  The copy     */
-/* hook then scrubs only that struct page, matched by identity at      */
-/* copy time.  A content scan plus page-flag heuristics cannot prove   */
-/* a page is anon or alive; the pin does.                              */
-/*                                                                     */
-/* The scrub runs after the copy, so the canary scan that confirmed    */
-/* this actor still sees the real page; the current dump is cleaned by */
-/* the destination rewrite (tw_rewrite) as before, and the source page */
-/* is cleaned for every later acquisition.                             */
-/* ------------------------------------------------------------------ */
-
-static bool scrub;
-module_param(scrub, bool, 0644);
-MODULE_PARM_DESC(scrub,
-		 "1 = also scrub a registered source page at copy time (default 0)");
-
-/* Selective deceive (redact=1): rewrite the *copy* of a sensitive page only
- * (the registered user page or a canary page) and leave every other page
- * real.  Deceive-only: the live source page is never written, unlike scrub.
- * Off by default; the whole-image filler remains the shipped response. */
-static bool redact;
-module_param(redact, bool, 0644);
-MODULE_PARM_DESC(redact,
-		 "1 = selective deceive: redact only registered/canary pages in the dump (default 0)");
-
-struct tw_scrub_reg {
-	struct page *page;
-	unsigned long offset;
-	size_t len;
-	bool valid;
-};
-static struct tw_scrub_reg tw_scrub_reg;
-static DEFINE_SPINLOCK(tw_scrub_lock);
-
-/* Kernel-space secret registry (deceive-only).  Mirrors tw_scrub_reg but
- * never pins and never writes the live page: the page is owned by the
- * kernel (slab / direct map), so we only rewrite its *copy* in the dump.
- * tw_redact_copy() matches it by struct page identity, like the canary. */
-struct tw_kreg {
-	struct page *page;
-	unsigned long offset;
-	size_t len;
-	bool valid;
-};
-static struct tw_kreg tw_kreg;
-static DEFINE_SPINLOCK(tw_kreg_lock);
-
-/* Value registry (deceive + optional destroy by content).  The operator
- * registers a secret's exact bytes (hex) instead of an address; the copy path
- * scans every copied page for the pattern and redacts it.  Bounded to
- * TW_VALUE_MAX bytes so the scan can take a safe stack snapshot under the
- * lock.  The canary is the fixed special case; this is the general one. */
-#define TW_VALUE_MAX 256
-/* Shortest prefix/suffix accepted at a page edge.  A value split between two
- * physical pages is whole in neither copy, so a whole-value scan sees it in
- * neither; the edge scan replaces whichever half is present.  16 bytes keeps a
- * random page edge from matching (2^-128) and still catches any split of a
- * value longer than 32 bytes: max(k, plen-k) >= plen/2 >= 16. */
-#define TW_VALUE_MIN_EDGE 16
-struct tw_value {
-	u8 bytes[TW_VALUE_MAX];
-	size_t len;
-	bool valid;
-};
-static struct tw_value tw_value;
-static DEFINE_SPINLOCK(tw_value_lock);
-
-/* ------------------------------------------------------------------ */
-/* §10 Layer 1 — process targeting (deceive + nuke).                   */
-/*                                                                     */
-/* The operator registers one or more PIDs (comma-separated) instead   */
-/* of a secret's bytes.  The setter walks each target's mm once and    */
-/* caches the union of their present-page PFNs.  The copy hook then    */
-/* redacts any dumped page whose PFN is in the set (deceive), and a    */
-/* confirmed acquisition queues a one-pass STOP→SCRUB→KILL of every    */
-/* registered process (nuke).                                          */
+/* The operator registers one or more PIDs (comma-separated).  The     */
+/* setter stores only each target's identity (tgid, comm, start time,  */
+/* pid handle) -- no PFN walk -- and an out-of-tree/unsigned module    */
+/* load queues a one-pass STOP→SCRUB→KILL of every registered process. */
 /* ------------------------------------------------------------------ */
 
 #define TW_PID_TARGETS_MAX 16     /* registered processes (multi-process apps) */
-#define TW_PID_SET_MAX     262144 /* cap: 1 GiB of 4 KiB pages                 */
 
 struct tw_pid_target {
 	s32 tgid;
@@ -327,9 +243,6 @@ struct tw_pid_target {
 };
 
 struct tw_pid_set {
-	u64 *pfns;               /* sorted u64[]; membership = bsearch */
-	size_t count;
-	size_t cap;
 	struct tw_pid_target targets[TW_PID_TARGETS_MAX];
 	size_t ntargets;
 	bool armed;
@@ -342,276 +255,21 @@ static struct workqueue_struct *tw_nuke_wq;
 static struct work_struct tw_nuke_work;
 static atomic_t tw_nuked;
 
-/* Write "addr:len" (addr in hex, len decimal) to register; "0" to clear.
- * The store runs in the writer's context, so the writer must be the process
- * that owns the page. */
-static int tw_scrub_register_set(const char *val, const struct kernel_param *kp)
-{
-	char buf[64];
-	unsigned long addr, len, flags;
-	struct page *page = NULL, *old = NULL;
-	char *sep;
-	size_t n;
-	int ret;
-
-	if (!val)
-		return -EINVAL;
-	n = strlen(val);
-	if (n >= sizeof(buf))
-		return -EINVAL;
-	memcpy(buf, val, n + 1);
-	if (n && buf[n - 1] == '\n')
-		buf[n - 1] = '\0';
-
-	if (buf[0] == '0' && buf[1] == '\0') {
-		spin_lock_irqsave(&tw_scrub_lock, flags);
-		old = tw_scrub_reg.page;
-		tw_scrub_reg.page = NULL;
-		tw_scrub_reg.valid = false;
-		spin_unlock_irqrestore(&tw_scrub_lock, flags);
-		if (old)
-			unpin_user_page(old);
-		return 0;
-	}
-
-	sep = strchr(buf, ':');
-	if (!sep)
-		return -EINVAL;
-	*sep = '\0';
-	if (kstrtoul(buf, 16, &addr) || kstrtoul(sep + 1, 0, &len))
-		return -EINVAL;
-	if (!len || len > PAGE_SIZE ||
-	    (addr & ~PAGE_MASK) + len > PAGE_SIZE)
-		return -EINVAL;
-
-	ret = pin_user_pages_fast(addr & PAGE_MASK, 1, FOLL_WRITE, &page);
-	if (ret != 1)
-		return ret < 0 ? ret : -EFAULT;
-
-	spin_lock_irqsave(&tw_scrub_lock, flags);
-	old = tw_scrub_reg.page;
-	tw_scrub_reg.page = page;
-	tw_scrub_reg.offset = addr & ~PAGE_MASK;
-	tw_scrub_reg.len = len;
-	tw_scrub_reg.valid = true;
-	spin_unlock_irqrestore(&tw_scrub_lock, flags);
-	if (old)
-		unpin_user_page(old);
-
-	tw_info("tripwire: scrub registered %lu bytes at 0x%lx\n", len, addr);
-	return 0;
-}
-
-static int tw_scrub_register_get(char *buffer, const struct kernel_param *kp)
-{
-	return 0;	/* write-only */
-}
-
-static const struct kernel_param_ops tw_scrub_ops = {
-	.set = tw_scrub_register_set,
-	.get = tw_scrub_register_get,
-};
-module_param_cb(scrub_register, &tw_scrub_ops, NULL, 0200);
-
-/* Write "<kernel_va_hex>:<len>" to register a kernel-space secret page; "0"
- * to clear.  No pin_user_pages: kernel pages are always resident and we only
- * rewrite their *copy* in the dump (deceive), never the live page. */
-static int tw_kreg_set(const char *val, const struct kernel_param *kp)
-{
-	char buf[64];
-	unsigned long addr, len, flags;
-	struct page *page;
-	char *sep;
-	size_t n;
-
-	if (!val)
-		return -EINVAL;
-	n = strlen(val);
-	if (n >= sizeof(buf))
-		return -EINVAL;
-	memcpy(buf, val, n + 1);
-	if (n && buf[n - 1] == '\n')
-		buf[n - 1] = '\0';
-
-	if (buf[0] == '0' && buf[1] == '\0') {
-		spin_lock_irqsave(&tw_kreg_lock, flags);
-		tw_kreg.page = NULL;
-		tw_kreg.valid = false;
-		spin_unlock_irqrestore(&tw_kreg_lock, flags);
-		return 0;
-	}
-
-	sep = strchr(buf, ':');
-	if (!sep)
-		return -EINVAL;
-	*sep = '\0';
-	if (kstrtoul(buf, 16, &addr) || kstrtoul(sep + 1, 0, &len))
-		return -EINVAL;
-	if (!len || len > PAGE_SIZE ||
-	    (addr & ~PAGE_MASK) + len > PAGE_SIZE)
-		return -EINVAL;
-	/* Direct-map (linear) kernel addresses only: slab / kmalloc pages. */
-	if (!virt_addr_valid((void *)addr) || is_vmalloc_addr((void *)addr))
-		return -EINVAL;
-	page = virt_to_page((void *)addr);
-
-	spin_lock_irqsave(&tw_kreg_lock, flags);
-	tw_kreg.page = page;
-	tw_kreg.offset = addr & ~PAGE_MASK;
-	tw_kreg.len = len;
-	tw_kreg.valid = true;
-	spin_unlock_irqrestore(&tw_kreg_lock, flags);
-
-	tw_info("tripwire: kreg registered %lu bytes at 0x%lx\n", len, addr);
-	return 0;
-}
-
-static int tw_kreg_get(char *buffer, const struct kernel_param *kp)
-{
-	return 0;	/* write-only */
-}
-
-static const struct kernel_param_ops tw_kreg_ops = {
-	.set = tw_kreg_set,
-	.get = tw_kreg_get,
-};
-module_param_cb(kreg, &tw_kreg_ops, NULL, 0200);
-
-/* Write the secret's bytes as a hex string; "0" clears.  Value-based targeting:
- * the copy path scans for this pattern, so the operator does not need to know
- * (or have the app self-report) its address.  Deceive rewrites the copy; with
- * scrub=1 the matched live source page is also scrubbed (destroy). */
-static int tw_hexval(char c)
-{
-	if (c >= '0' && c <= '9')
-		return c - '0';
-	if (c >= 'a' && c <= 'f')
-		return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F')
-		return c - 'A' + 10;
-	return -1;
-}
-
-static int tw_value_set(const char *val, const struct kernel_param *kp)
-{
-	char buf[2 * TW_VALUE_MAX + 1];
-	u8 tmp[TW_VALUE_MAX];
-	size_t n, len, i;
-	unsigned long flags;
-
-	if (!val)
-		return -EINVAL;
-	n = strlen(val);
-	if (n >= sizeof(buf))
-		return -EINVAL;
-	memcpy(buf, val, n + 1);
-	if (n && buf[n - 1] == '\n')
-		buf[n - 1] = '\0';
-	n = strlen(buf);
-
-	if (n == 1 && buf[0] == '0') {
-		spin_lock_irqsave(&tw_value_lock, flags);
-		tw_value.valid = false;
-		tw_value.len = 0;
-		spin_unlock_irqrestore(&tw_value_lock, flags);
-		return 0;
-	}
-
-	if (n & 1)
-		return -EINVAL;
-	len = n / 2;
-	if (!len || len > TW_VALUE_MAX)
-		return -EINVAL;
-	for (i = 0; i < len; i++) {
-		int hi = tw_hexval(buf[2 * i]);
-		int lo = tw_hexval(buf[2 * i + 1]);
-
-		if (hi < 0 || lo < 0)
-			return -EINVAL;
-		tmp[i] = (u8)((hi << 4) | lo);
-	}
-
-	spin_lock_irqsave(&tw_value_lock, flags);
-	memcpy(tw_value.bytes, tmp, len);
-	tw_value.len = len;
-	tw_value.valid = true;
-	spin_unlock_irqrestore(&tw_value_lock, flags);
-
-	tw_info("tripwire: value registered %lu bytes\n", (unsigned long)len);
-	return 0;
-}
-
-static int tw_value_get(char *buffer, const struct kernel_param *kp)
-{
-	return 0;	/* write-only */
-}
-
-static const struct kernel_param_ops tw_value_ops = {
-	.set = tw_value_set,
-	.get = tw_value_get,
-};
-module_param_cb(value_register, &tw_value_ops, NULL, 0200);
+/* Rehearse the nuke without stopping, writing or killing anything.  When set,
+ * tw_nuke_run snapshots the targets and counts each target's in-scope pages
+ * via tw_policy_destroy_scope, then logs the count and sends no signals. */
+static bool nuke_dry_run;
+module_param(nuke_dry_run, bool, 0644);
+MODULE_PARM_DESC(nuke_dry_run,
+		 "1 = count nuke scope without STOP/scrub/KILL (default 0)");
 
 /* --- §10 Layer 1 helpers -------------------------------------------- */
 
 #define TW_GUP_CHUNK 64   /* pages per get_user_pages_remote call */
 
-struct tw_pfn_build {
-	u64 *pfns;
-	size_t count;
-	size_t cap;
-	bool overflow;
-};
-
-/* Pin the present pages of [start, end) in mm and append their PFNs. */
-static void tw_collect_range(struct mm_struct *mm, unsigned long start,
-			     unsigned long end, struct tw_pfn_build *b)
-{
-	struct page *pages[TW_GUP_CHUNK];
-	unsigned long addr = start;
-
-	while (addr < end) {
-		unsigned long nr = min_t(unsigned long, TW_GUP_CHUNK,
-					 (end - addr) >> PAGE_SHIFT);
-		long ret, i;
-
-		if (!nr)
-			break;
-		ret = get_user_pages_remote(mm, addr, nr, FOLL_FORCE,
-					    pages, NULL);
-		if (ret <= 0) {
-			addr += PAGE_SIZE;
-			continue;
-		}
-		for (i = 0; i < ret; i++) {
-			if (b->count < b->cap)
-				b->pfns[b->count++] = page_to_pfn(pages[i]);
-			else
-				b->overflow = true;
-			put_page(pages[i]);
-		}
-		if (b->overflow)
-			return;
-		addr += ret << PAGE_SHIFT;
-	}
-}
-
-/* Collect the PFNs of every present page of an mm. */
-static int tw_pid_collect_mm(struct mm_struct *mm, struct tw_pfn_build *b)
-{
-	MA_STATE(mas, &mm->mm_mt, 0, 0);
-	struct vm_area_struct *vma;
-
-	mas_for_each(&mas, vma, ULONG_MAX) {
-		tw_collect_range(mm, vma->vm_start, vma->vm_end, b);
-		if (b->overflow)
-			return -ENOSPC;
-	}
-	return 0;
-}
-
 struct tw_nuke_build {
 	size_t scrubbed;
+	bool dry;              /* dry-run: count scope, do not write */
 };
 
 /* Scrub the private anonymous pages of [start, end) in a private writable VMA. */
@@ -652,10 +310,12 @@ static void tw_nuke_range(struct mm_struct *mm, struct vm_area_struct *vma,
 			in.zero_page = false;
 
 			if (tw_policy_destroy_scope(&in)) {
-				k = kmap_local_page(page);
-				tw_fill_bytes(k, PAGE_SIZE,
-					      tw_fill_seed_next());
-				kunmap_local(k);
+				if (!b->dry) {
+					k = kmap_local_page(page);
+					tw_fill_bytes(k, PAGE_SIZE,
+						      tw_fill_seed_next());
+					kunmap_local(k);
+				}
 				b->scrubbed++;
 			}
 			put_page(page);
@@ -679,68 +339,19 @@ static void tw_nuke_mm(struct mm_struct *mm, struct tw_nuke_build *b)
 	}
 }
 
-static int tw_pfn_cmp(const void *a, const void *b)
-{
-	u64 x = *(const u64 *)a;
-	u64 y = *(const u64 *)b;
-
-	return x < y ? -1 : (x > y ? 1 : 0);
-}
-
-static size_t tw_pfn_dedup(u64 *pfns, size_t n)
-{
-	size_t i, j = 0;
-
-	for (i = 0; i < n; i++)
-		if (i == 0 || pfns[i] != pfns[j - 1])
-			pfns[j++] = pfns[i];
-	return j;
-}
-
-/* O(log n) membership over the sorted PFN array.  Takes the registry lock: the
- * kretprobe handler is atomic and the search is ~18 comparisons, so the lock
- * hold time is nanoseconds. */
-static bool tw_pid_set_contains(u64 pfn)
-{
-	unsigned long flags;
-	size_t lo, hi;
-	bool found = false;
-
-	spin_lock_irqsave(&tw_pid_set_lock, flags);
-	if (tw_pid_set.pfns && tw_pid_set.count) {
-		lo = 0;
-		hi = tw_pid_set.count;
-		while (lo < hi) {
-			size_t mid = lo + (hi - lo) / 2;
-
-			if (tw_pid_set.pfns[mid] < pfn)
-				lo = mid + 1;
-			else
-				hi = mid;
-		}
-		found = lo < tw_pid_set.count && tw_pid_set.pfns[lo] == pfn;
-	}
-	spin_unlock_irqrestore(&tw_pid_set_lock, flags);
-	return found;
-}
-
 static bool tw_pid_set_armed(void)
 {
 	return READ_ONCE(tw_pid_set.armed);
 }
 
-/* Release the PFN array and every target pid ref.  Called from the setter
- * (process context) and from tw_exit. */
+/* Release every target pid ref and disarm.  Called from the setter (process
+ * context) and from tw_exit. */
 static void tw_pid_set_clear(void)
 {
 	unsigned long flags;
-	u64 *oldpfns;
 	size_t i;
 
 	spin_lock_irqsave(&tw_pid_set_lock, flags);
-	oldpfns = tw_pid_set.pfns;
-	tw_pid_set.pfns = NULL;
-	tw_pid_set.count = 0;
 	tw_pid_set.armed = false;
 	for (i = 0; i < tw_pid_set.ntargets; i++)
 		if (tw_pid_set.targets[i].pid)
@@ -748,9 +359,6 @@ static void tw_pid_set_clear(void)
 	tw_pid_set.ntargets = 0;
 	memset(tw_pid_set.targets, 0, sizeof(tw_pid_set.targets));
 	spin_unlock_irqrestore(&tw_pid_set_lock, flags);
-
-	if (oldpfns)
-		kvfree(oldpfns);
 }
 
 /* Resolve a pid (in the caller's PID namespace) to a task with a reference,
@@ -767,16 +375,64 @@ static struct task_struct *tw_find_task(pid_t pid)
 	return task;
 }
 
+/* Build the critical-PID guard inputs from a resolved task.  Identical at arm
+ * time and kill time so the same policy predicate gates both enforcement
+ * points.  `operator_ancestor` means the target is `current` or sits on
+ * `current`'s real_parent chain up to init -- a false trigger must never kill
+ * the shell or session that armed it. */
+static void tw_guard_from_task(struct task_struct *task, struct tw_guard_in *in)
+{
+	struct task_struct *p;
+	struct mm_struct *mm;
+
+	memset(in, 0, sizeof(*in));
+	if (!task) {
+		in->tgid_le_one = true;   /* unresolvable: fail closed */
+		return;
+	}
+
+	in->tgid_le_one = task_tgid_nr(task) <= 1;
+	in->kernel_thread = (task->flags & PF_KTHREAD) != 0;
+
+	mm = get_task_mm(task);
+	in->no_mm = (mm == NULL);
+	if (mm)
+		mmput(mm);
+
+	rcu_read_lock();
+	p = current;
+	for (;;) {
+		struct task_struct *parent;
+
+		if (p == task) {
+			in->operator_ancestor = true;
+			break;
+		}
+		parent = rcu_dereference(p->real_parent);
+		if (!parent || parent == p)
+			break;
+		p = parent;
+	}
+	rcu_read_unlock();
+
+	in->critical_comm =
+		!strncmp(task->comm, "init", TW_COMM_LEN) ||
+		!strncmp(task->comm, "systemd", TW_COMM_LEN) ||
+		!strncmp(task->comm, "sshd", TW_COMM_LEN) ||
+		!strncmp(task->comm, "sshd-session", TW_COMM_LEN) ||
+		!strncmp(task->comm, "systemd-udevd", TW_COMM_LEN);
+}
+
 /* Write a comma-separated PID list (decimal) to arm process targeting; "0"
  * clears.  The store runs in the writer's context, so the PIDs resolve in the
- * operator's PID namespace.  Each target's mm is walked once, and the union of
- * present-page PFNs is cached. */
+ * operator's PID namespace.  Only the target identity is stored (tgid, comm,
+ * start_boottime, pid ref): there is no PFN walk.  A critical PID fails the
+ * whole setter with -EPERM and arms nothing (fail closed). */
 static int tw_pid_register_set(const char *val, const struct kernel_param *kp)
 {
 	char *buf, *p, *tok;
-	u64 *newpfns = NULL;
 	struct tw_pid_target newtargets[TW_PID_TARGETS_MAX];
-	size_t ntargets = 0, count = 0;
+	size_t ntargets = 0;
 	unsigned long flags;
 	int ret = 0;
 
@@ -799,25 +455,13 @@ static int tw_pid_register_set(const char *val, const struct kernel_param *kp)
 		return 0;
 	}
 
-	newpfns = kvmalloc_array(TW_PID_SET_MAX, sizeof(u64), GFP_KERNEL);
-	if (!newpfns) {
-		kfree(buf);
-		return -ENOMEM;
-	}
 	memset(newtargets, 0, sizeof(newtargets));
 
 	p = buf;
 	while ((tok = strsep(&p, ",")) != NULL) {
 		struct task_struct *task;
-		struct mm_struct *mm;
-		struct tw_pfn_build b = {
-			.pfns = newpfns,
-			.count = count,
-			.cap = TW_PID_SET_MAX,
-			.overflow = false,
-		};
+		struct tw_guard_in guard;
 		long pid;
-		int wr;
 
 		if (ntargets >= TW_PID_TARGETS_MAX) {
 			ret = -E2BIG;
@@ -833,10 +477,11 @@ static int tw_pid_register_set(const char *val, const struct kernel_param *kp)
 			ret = -ESRCH;
 			goto out_err;
 		}
-		mm = get_task_mm(task);
-		if (!mm) {
+
+		tw_guard_from_task(task, &guard);
+		if (tw_policy_nuke_refuse(&guard)) {
 			put_task_struct(task);
-			ret = -ESRCH;
+			ret = -EPERM;
 			goto out_err;
 		}
 
@@ -847,52 +492,26 @@ static int tw_pid_register_set(const char *val, const struct kernel_param *kp)
 		newtargets[ntargets].pid = get_pid(task_pid(task));
 		ntargets++;
 
-		mmap_read_lock(mm);
-		wr = tw_pid_collect_mm(mm, &b);
-		mmap_read_unlock(mm);
-		mmput(mm);
 		put_task_struct(task);
-
-		if (wr < 0 && wr != -ENOSPC) {
-			ret = wr;
-			goto out_err;
-		}
-		if (b.overflow) {
-			ret = -E2BIG;
-			goto out_err;
-		}
-		count = b.count;
 	}
 
-	sort(newpfns, count, sizeof(u64), tw_pfn_cmp, NULL);
-	count = tw_pfn_dedup(newpfns, count);
-
-	/* Publish atomically; free the previous set outside the lock. */
+	/* Publish atomically; drop the previous refs outside the lock. */
 	{
-		u64 *oldpfns;
 		size_t i;
 
 		spin_lock_irqsave(&tw_pid_set_lock, flags);
-		oldpfns = tw_pid_set.pfns;
 		for (i = 0; i < tw_pid_set.ntargets; i++)
 			if (tw_pid_set.targets[i].pid)
 				put_pid(tw_pid_set.targets[i].pid);
 		memcpy(tw_pid_set.targets, newtargets,
 		       ntargets * sizeof(newtargets[0]));
 		tw_pid_set.ntargets = ntargets;
-		tw_pid_set.pfns = newpfns;
-		tw_pid_set.count = count;
-		tw_pid_set.cap = TW_PID_SET_MAX;
 		tw_pid_set.armed = true;
 		spin_unlock_irqrestore(&tw_pid_set_lock, flags);
-
-		if (oldpfns)
-			kvfree(oldpfns);
 	}
 
 	kfree(buf);
-	tw_info("tripwire: pid_register armed %zu process(es), %zu pages\n",
-		ntargets, count);
+	tw_info("tripwire: pid_register armed %zu process(es)\n", ntargets);
 	return 0;
 
 out_err:
@@ -903,8 +522,6 @@ out_err:
 			if (newtargets[i].pid)
 				put_pid(newtargets[i].pid);
 	}
-	if (newpfns)
-		kvfree(newpfns);
 	kfree(buf);
 	return ret;
 }
@@ -924,6 +541,8 @@ module_param_cb(pid_register, &tw_pid_ops, NULL, 0200);
  * workqueue (process context: may sleep, GUP, kmap).  STOP before SCRUB
  * removes the data race; SCRUB before KILL is load-bearing — SIGKILL frees
  * pages with their contents intact, so kill-first cannot reach the bytes. */
+#define TW_NUKE_STOP_WAIT_MS 200
+
 static void tw_nuke_run(struct work_struct *work)
 {
 	struct tw_pid_target snap[TW_PID_TARGETS_MAX];
@@ -938,26 +557,100 @@ static void tw_nuke_run(struct work_struct *work)
 			get_pid(snap[i].pid);
 	spin_unlock_irqrestore(&tw_pid_set_lock, flags);
 
-	/* STOP */
-	for (i = 0; i < n; i++)
-		if (snap[i].pid)
-			kill_pid(snap[i].pid, SIGSTOP, 1);
+	/* Dry run: snapshot + scope walk + count, no signals, no writes. */
+	if (nuke_dry_run) {
+		for (i = 0; i < n; i++) {
+			struct task_struct *task;
+			struct mm_struct *mm;
+			struct tw_nuke_build b = { .scrubbed = 0, .dry = true };
 
-	/* SCRUB */
+			if (!snap[i].pid)
+				continue;
+			task = get_pid_task(snap[i].pid, PIDTYPE_PID);
+			if (!task)
+				continue;
+			if (!tw_policy_pid_match(snap[i].tgid,
+						 snap[i].start_boottime_ns,
+						 task_tgid_nr(task),
+						 task->start_boottime)) {
+				put_task_struct(task);
+				continue;
+			}
+			mm = get_task_mm(task);
+			put_task_struct(task);
+			if (!mm)
+				continue;
+			mmap_read_lock(mm);
+			tw_nuke_mm(mm, &b);
+			mmap_read_unlock(mm);
+			mmput(mm);
+			tw_info("tripwire: nuke dry-run: would scrub %zu pages (pid %d)\n",
+				b.scrubbed, snap[i].tgid);
+		}
+		goto out;
+	}
+
+	/* STOP, verifying each target stops before we write its pages. */
+	for (i = 0; i < n; i++) {
+		struct task_struct *task;
+		struct tw_guard_in guard;
+
+		if (!snap[i].pid)
+			continue;
+		task = get_pid_task(snap[i].pid, PIDTYPE_PID);
+		if (!task)
+			continue;
+		if (!tw_policy_pid_match(snap[i].tgid, snap[i].start_boottime_ns,
+					 task_tgid_nr(task), task->start_boottime)) {
+			put_task_struct(task);
+			continue;
+		}
+		tw_guard_from_task(task, &guard);
+		if (tw_policy_nuke_refuse(&guard)) {
+			pr_warn("tripwire: nuke skip: pid %d refused (critical guard)\n",
+				snap[i].tgid);
+			put_task_struct(task);
+			continue;
+		}
+		put_task_struct(task);
+		kill_pid(snap[i].pid, SIGSTOP, 1);
+	}
+
+	/* SCRUB, only for targets that verified stopped within the bound. */
 	for (i = 0; i < n; i++) {
 		struct task_struct *task;
 		struct mm_struct *mm;
 		struct tw_nuke_build b = { .scrubbed = 0 };
+		unsigned long wait_ms = 0;
+		bool stopped = false;
 
 		if (!snap[i].pid)
 			continue;
-		task = pid_task(snap[i].pid, PIDTYPE_PID);
+		task = get_pid_task(snap[i].pid, PIDTYPE_PID);
 		if (!task)
 			continue;
 		if (!tw_policy_pid_match(snap[i].tgid, snap[i].start_boottime_ns,
-					 task_tgid_nr(task), task->start_boottime))
+					 task_tgid_nr(task), task->start_boottime)) {
+			put_task_struct(task);
 			continue;
+		}
+		/* Bounded STOP-verify: do not write a still-running task. */
+		while (wait_ms < TW_NUKE_STOP_WAIT_MS) {
+			if (task_is_stopped(task)) {
+				stopped = true;
+				break;
+			}
+			usleep_range(1000, 2000);
+			wait_ms += 1;
+		}
+		if (!stopped) {
+			pr_warn("tripwire: nuke skip: pid %d did not stop\n",
+				snap[i].tgid);
+			put_task_struct(task);
+			continue;   /* skip the write; KILL still happens below */
+		}
 		mm = get_task_mm(task);
+		put_task_struct(task);
 		if (!mm)
 			continue;
 		mmap_read_lock(mm);
@@ -968,268 +661,36 @@ static void tw_nuke_run(struct work_struct *work)
 			b.scrubbed, snap[i].tgid);
 	}
 
-	/* KILL */
-	for (i = 0; i < n; i++)
-		if (snap[i].pid)
-			kill_pid(snap[i].pid, SIGKILL, 1);
+	/* KILL, re-checking the guard against the current target state. */
+	for (i = 0; i < n; i++) {
+		struct task_struct *task;
+		struct tw_guard_in guard;
 
+		if (!snap[i].pid)
+			continue;
+		task = get_pid_task(snap[i].pid, PIDTYPE_PID);
+		if (!task)
+			continue;
+		if (!tw_policy_pid_match(snap[i].tgid, snap[i].start_boottime_ns,
+					 task_tgid_nr(task), task->start_boottime)) {
+			put_task_struct(task);
+			continue;
+		}
+		tw_guard_from_task(task, &guard);
+		if (tw_policy_nuke_refuse(&guard)) {
+			pr_warn("tripwire: nuke skip: pid %d refused at kill\n",
+				snap[i].tgid);
+			put_task_struct(task);
+			continue;
+		}
+		put_task_struct(task);
+		kill_pid(snap[i].pid, SIGKILL, 1);
+	}
+
+out:
 	for (i = 0; i < n; i++)
 		if (snap[i].pid)
 			put_pid(snap[i].pid);
-}
-
-/* Scrub the registered span if this copy's source is the pinned page.
- * Returns the number of bytes written, or 0 if this was not that page.
- * Called after the copy, so the page is still mapped; the pin keeps it
- * valid.  In-place, and the fill preserves the span's zero map. */
-static size_t tw_scrub_source(const void *src)
-{
-	unsigned long offset, flags;
-	struct page *page;
-	size_t len;
-	void *k;
-
-	if (!scrub || !src || is_vmalloc_addr(src) || !virt_addr_valid(src))
-		return 0;
-	page = virt_to_page((void *)src);
-
-	/* Hold the registry lock across the write.  A concurrent "0" write or
-	 * re-register swaps the entry and unpins the old page only after this
-	 * lock is released, so the page cannot be freed between the identity
-	 * check and the write.  No sleeping under the lock: kmap is atomic and
-	 * the fill is a memset-class loop. */
-	spin_lock_irqsave(&tw_scrub_lock, flags);
-	if (!tw_scrub_reg.valid || tw_scrub_reg.page != page) {
-		spin_unlock_irqrestore(&tw_scrub_lock, flags);
-		return 0;
-	}
-	offset = tw_scrub_reg.offset;
-	len = tw_scrub_reg.len;
-	k = kmap_local_page(page);
-	tw_fill_masked((u8 *)k + offset, (const u8 *)k + offset, len,
-		       tw_fill_seed_next());
-	kunmap_local(k);
-	spin_unlock_irqrestore(&tw_scrub_lock, flags);
-	return len;
-}
-
-/* Selective deceive (redact=1): rewrite the *copy* of a sensitive page only.
- * Sensitive = the registered user page (tw_scrub_reg) or a canary page.  The
- * live source page is never written here -- this is deception, not the
- * in-place scrub tw_scrub_source() performs.  Returns bytes redacted, or 0 if
- * this page is not sensitive. */
-static size_t tw_redact_copy(const void *src, void *dst, size_t good)
-{
-	unsigned long offset = 0, flags;
-	struct page *page;
-	size_t len = 0;
-	int i;
-
-	if (!src || !dst || is_vmalloc_addr(src) || !virt_addr_valid(src))
-		return 0;
-	page = virt_to_page((void *)src);
-
-	/* 1. the registered user page */
-	spin_lock_irqsave(&tw_scrub_lock, flags);
-	if (tw_scrub_reg.valid && tw_scrub_reg.page == page) {
-		offset = tw_scrub_reg.offset;
-		len = tw_scrub_reg.len;
-	}
-	spin_unlock_irqrestore(&tw_scrub_lock, flags);
-
-	/* 2. a canary page: redact the 32-byte marker (the rest of the page is
-	 * zeroed at plant time, so it carries no information). */
-	if (!len) {
-		for (i = 0; i < tw_can.npages; i++) {
-			if (virt_to_page(tw_can.pages[i]) == page) {
-				offset = 0;
-				len = TW_CANARY_LEN;
-				break;
-			}
-		}
-	}
-
-	/* 3. a registered kernel page (slab/direct-map secret): deceive only. */
-	if (!len) {
-		spin_lock_irqsave(&tw_kreg_lock, flags);
-		if (tw_kreg.valid && tw_kreg.page == page) {
-			offset = tw_kreg.offset;
-			len = tw_kreg.len;
-		}
-		spin_unlock_irqrestore(&tw_kreg_lock, flags);
-	}
-
-	if (!len || offset >= good)
-		return 0;
-	if (offset + len > good)
-		len = good - offset;
-
-	/* Rewrite the copy in place; the source page is untouched. */
-	tw_fill_masked((u8 *)dst + offset, (const u8 *)dst + offset, len,
-		       tw_fill_seed_next());
-	return len;
-}
-
-/* Fill every whole occurrence of the marker in a copied page.
- *
- * tw_redact_copy() above answers "is this a page I planted into".  That is
- * not the same question as "does this copy carry the marker".  The marker
- * also sits in the module's own .bss (tw_can.magic), and transiently in a
- * scan buffer on the exporting task's kernel stack (tw_copy_return()'s
- * `stack`), and a collector copies both as ordinary System RAM frames.
- * When the content signal confirms one of those copies the identity set
- * does not recognise it, and the copy is confirmed and passed through --
- * the exact shape of the confirmed=1 poisoned=0 record.
- *
- * So the response is derived from the same evidence as the confirmation:
- * every whole marker in the copy is replaced, and nothing else.  This is
- * called for every page-sized copy in redact mode, not only for a page the
- * scan confirmed and not from inside the copy_hit-gated scan block: the
- * .bss frame and the stack page can be met after the first canary hit, when
- * the scan above has stopped running.
- *
- * A marker split across two frames is whole in neither copy, so neither the
- * confirmation nor this pass can see it.  Reads dst directly: the
- * destination of a completed copy_mc_to_kernel() is kernel memory by
- * construction, and tw_redact_copy() above already writes it the same way.
- */
-static size_t tw_redact_marker(void *buf, size_t good)
-{
-	u8 *p = buf;
-	size_t i = 0, n = 0;
-
-	if (!p || good < TW_CANARY_LEN)
-		return 0;
-
-	while (i + TW_CANARY_LEN <= good) {
-		if (p[i] != tw_can.magic[0] ||
-		    !tw_memcmp_eq(p + i, tw_can.magic, TW_CANARY_LEN)) {
-			i++;
-			continue;
-		}
-		tw_fill_masked(p + i, p + i, TW_CANARY_LEN,
-			       tw_fill_seed_next());
-		n += TW_CANARY_LEN;
-		i += TW_CANARY_LEN;
-	}
-	return n;
-}
-
-
-/* Replace the part of the registered value that is split across this page's
- * boundary: the longest prefix of the value at the tail, and the longest
- * suffix of it at the head.  A value split between two physical pages is whole
- * in neither copy, so a whole-value scan finds it in neither; replacing each
- * half means the two page copies can no longer be joined back into the value.
- * Writes in place and returns the bytes written.  Runs at
- * TW_VALUE_MIN_EDGE bytes or longer, so a random page edge does not match.
- * Shared by the copy scan (deceive) and the live scan (destroy). */
-static size_t tw_value_edges(u8 *p, size_t good, const u8 *pat, size_t plen)
-{
-	size_t k, top, n = 0;
-
-	if (plen <= TW_VALUE_MIN_EDGE || good < TW_VALUE_MIN_EDGE)
-		return 0;
-	top = min_t(size_t, plen - 1, good);
-
-	/* tail: p[good-k .. good) == pat[0 .. k) */
-	for (k = top; k >= TW_VALUE_MIN_EDGE; k--) {
-		if (tw_memcmp_eq(p + good - k, pat, k)) {
-			tw_fill_masked(p + good - k, p + good - k, k,
-				       tw_fill_seed_next());
-			n += k;
-			break;
-		}
-	}
-	/* head: p[0 .. k) == pat[plen-k .. plen) */
-	for (k = top; k >= TW_VALUE_MIN_EDGE; k--) {
-		if (tw_memcmp_eq(p, pat + plen - k, k)) {
-			tw_fill_masked(p, p, k, tw_fill_seed_next());
-			n += k;
-			break;
-		}
-	}
-	return n;
-}
-
-/* Value-based deceive: rewrite every whole occurrence of the registered value
- * in the copied page, plus the half of a value that is split across a page
- * boundary.  Takes a stack snapshot under the lock so a concurrent "0"/
- * re-register cannot change the bytes mid-scan. */
-static size_t tw_redact_value(void *buf, size_t good)
-{
-	u8 pat[TW_VALUE_MAX];
-	u8 *p = buf;
-	size_t plen, i = 0, n = 0;
-	unsigned long flags;
-
-	spin_lock_irqsave(&tw_value_lock, flags);
-	plen = tw_value.valid ? tw_value.len : 0;
-	memcpy(pat, tw_value.bytes, plen);
-	spin_unlock_irqrestore(&tw_value_lock, flags);
-
-	if (!p || !plen || good < TW_VALUE_MIN_EDGE)
-		return 0;
-
-	while (i + plen <= good) {
-		if (p[i] != pat[0] || !tw_memcmp_eq(p + i, pat, plen)) {
-			i++;
-			continue;
-		}
-		tw_fill_masked(p + i, p + i, plen, tw_fill_seed_next());
-		n += plen;
-		i += plen;
-	}
-	return n + tw_value_edges(p, good, pat, plen);
-}
-
-/* Value-based destroy: scrub the live source page wherever it carries the
- * registered value.  Mirrors tw_redact_value() (which rewrites the copy);
- * this one writes the live page, so it only runs when scrub=1. */
-static size_t tw_scrub_value(const void *src, size_t good)
-{
-	u8 pat[TW_VALUE_MAX];
-	size_t plen, i = 0, n = 0;
-	unsigned long flags;
-	struct page *page;
-	void *k;
-
-	if (!scrub || !src || is_vmalloc_addr(src) || !virt_addr_valid(src))
-		return 0;
-
-	spin_lock_irqsave(&tw_value_lock, flags);
-	plen = tw_value.valid ? tw_value.len : 0;
-	memcpy(pat, tw_value.bytes, plen);
-	spin_unlock_irqrestore(&tw_value_lock, flags);
-
-	if (!plen || good < TW_VALUE_MIN_EDGE)
-		return 0;
-
-	page = virt_to_page((void *)src);
-	/* Only descendant (anonymous) pages are rewritten.  A kernel page is
-	 * copied and its *copy* is redacted by tw_redact_value(), but it is
-	 * never written back: the registered pattern itself lives in this
-	 * module's .bss, so scrubbing the copy of that page would erase the
-	 * very bytes every later page is matched against, and a kernel stack
-	 * page holds the scan snapshot while it runs.  The destroy target is a
-	 * process heap, which is anonymous. */
-	if (!PageAnon(page))
-		return 0;
-	k = kmap_local_page(page);
-	while (i + plen <= good) {
-		if (((u8 *)k)[i] != pat[0] ||
-		    !tw_memcmp_eq((u8 *)k + i, pat, plen)) {
-			i++;
-			continue;
-		}
-		tw_fill_masked((u8 *)k + i, (u8 *)k + i, plen,
-			       tw_fill_seed_next());
-		n += plen;
-		i += plen;
-	}
-	n += tw_value_edges(k, good, pat, plen);
-	kunmap_local(k);
-	return n;
 }
 
 /* Resolve an fd to its struct file and PIN it.
@@ -1852,31 +1313,18 @@ static struct kretprobe tw_krp_open = {
 	.maxactive = 64,
 };
 
-/* Overwrite a user buffer, in chunks.  plausible=1 (default) writes the
- * zero-preserving plausible filler; plausible=0 with junk_random=1 keeps the
- * old random response.  A zero chunk is passed through untouched: it carries
- * no information and preserves the real zero map.  Uses the nofault variants:
- * kretprobe handlers run with page faults disabled, but the kernel just wrote
- * the read data into this buffer, so the pages are resident. */
+/* Overwrite a user buffer, in chunks.  junk_random=1 (default) writes random
+ * bytes; junk_random=0 writes zeros.  Uses the nofault variants: kretprobe
+ * handlers run with page faults disabled, but the kernel just wrote the read
+ * data into this buffer, so the pages are resident. */
 static void junkify(void __user *buf, long n)
 {
-	u8 src[256], out[256];
+	u8 out[256];
 
 	while (n > 0) {
-		long c = min(n, (long)sizeof(src));
-		bool readable = !copy_from_user_nofault(src, buf, c);
+		long c = min(n, (long)sizeof(out));
 
-		if (readable && tw_bytes_all_zero(src, c)) {
-			buf += c;
-			n -= c;
-			continue;
-		}
-		if (!readable)
-			memset(src, 0xff, c);	/* unreadable: treat as data */
-
-		if (plausible)
-			tw_fill_masked(out, src, c, tw_fill_seed_next());
-		else if (junk_random)
+		if (junk_random)
 			get_random_bytes(out, c);
 		else
 			memset(out, 0, c);
@@ -2026,32 +1474,6 @@ static void junkify_iov(const struct iovec __user *iovp, int iovcnt,
 				junkify((u8 __user *)iov[i].iov_base + real,
 					len - real);
 			real_left -= real;
-			left -= len;
-		}
-		iovp += c;
-		iovcnt -= c;
-	}
-}
-
-/* Same as junkify_iov, but with no keep_bytes header window.  A ptrace PEEK
- * word or a process_vm_readv region has no header to preserve, so the whole
- * read is replaced. */
-static void junkify_iov_nokeep(const struct iovec __user *iovp, int iovcnt,
-			       long n)
-{
-	struct iovec iov[8];
-	long left = n;
-
-	while (left > 0 && iovcnt > 0) {
-		int c = min(iovcnt, (int)ARRAY_SIZE(iov));
-		int i;
-
-		if (copy_from_user_nofault(iov, iovp, c * sizeof(iov[0])))
-			break;
-		for (i = 0; i < c && left > 0; i++) {
-			long len = min_t(long, (long)iov[i].iov_len, left);
-
-			junkify((u8 __user *)iov[i].iov_base, len);
 			left -= len;
 		}
 		iovp += c;
@@ -2485,295 +1907,15 @@ static DEFINE_PER_CPU(struct tw_canary_state, tw_canary_st);
 static DEFINE_PER_CPU(int, tw_in_export_hook);
 
 static bool tw_kwrite_armed;
-/* Set when the page-copy primitive is probed.  A marked actor's compressed
- * stream may be passed through only while this is true: the containment then
- * happens at the copy, not at the now-valid zlib framing. */
-static bool tw_copy_armed;
 /* Which symbol the export boundary actually armed on (see tw_arm_export_hook).
  * Used as the record label and in the capability manifest, so both report the
  * mechanism that is really in place rather than a hard-coded guess. */
 static const char *tw_export_sym = "kernel_write";
 
-/* §7 response, added 2026-11-04.  Detect-only was P1's posture; this is the
- * deceptive half, and it is gated exactly as §7 requires: no rewrite without a
- * confirmed classification, and detect-only remains a first-class mode.
- *
- * A confirmation marks the *actor*, not the buffer.  The canary lives in one
- * page, and LiME calls kernel_write once per page, so rewriting only the buffer
- * that carried the marker would leave every other page of the dump real.  The
- * mark is time-bounded and applies only to user tasks: marking a kworker would
- * poison unrelated kernel writes system-wide.  The consequence is stated
- * rather than hidden -- a collector that exports from a workqueue is detected
- * and not contained. */
-static bool deceive = true;
-module_param(deceive, bool, 0644);
-MODULE_PARM_DESC(deceive,
-		 "1 = rewrite confirmed export buffers and poison ptrace PEEK / "
-		 "process_vm_readv (default); 0 = detect only");
-
-#define TW_DECEIVE_SLOTS  64
-#define TW_DECEIVE_WINDOW (300 * HZ)
-
-/* LiME writes a 32-byte range header ("EMiL", version, start/end address)
- * before each System RAM range, and a hex digest sidecar after the dump.
- * Both are metadata, not memory.  Once the actor is marked, only those two
- * forms pass; every other write is rewritten, including sub-page chunks.
- *
- * A collector can forge either form -- the durable fix is the page-copy
- * rewrite (R11) -- but a size threshold cannot distinguish metadata from a
- * 16-byte payload, which was the R3 bypass. */
-#define TW_LIME_HEADER_LEN 32
-#define TW_LIME_MAGIC      0x4c694d45u
-
-struct tw_deceive {
-	pid_t         tgid;
-	unsigned long until;
-	bool          source;    /* rewritten at the page-copy primitive      */
-	bool          copy_hit;  /* canary matched at the page-copy primitive */
-};
-
-static struct tw_deceive deceives[TW_DECEIVE_SLOTS];
-static DEFINE_SPINLOCK(deceive_lock);
-
-static void tw_mark_deceptive(pid_t tgid)
-{
-	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
-	unsigned long flags;
-
-	spin_lock_irqsave(&deceive_lock, flags);
-	if (e->tgid != tgid) {
-		e->tgid = tgid;
-		e->source = false;
-		e->copy_hit = false;
-	}
-	e->until = jiffies + TW_DECEIVE_WINDOW;
-	spin_unlock_irqrestore(&deceive_lock, flags);
-}
-
-/* The copy hook has replaced this actor's page before it was hashed or
- * compressed.  The export hook must not rewrite the resulting stream again:
- * for a compressed collector that would break the zlib framing, and for an
- * uncompressed one it is redundant work. */
-static void tw_mark_source_sanitized(pid_t tgid)
-{
-	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
-	unsigned long flags;
-
-	spin_lock_irqsave(&deceive_lock, flags);
-	if (e->tgid != tgid) {
-		e->tgid = tgid;
-		e->copy_hit = false;
-	}
-	e->source = true;
-	e->until = jiffies + TW_DECEIVE_WINDOW;
-	spin_unlock_irqrestore(&deceive_lock, flags);
-}
-
-static void tw_mark_copy_hit(pid_t tgid)
-{
-	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
-	unsigned long flags;
-
-	spin_lock_irqsave(&deceive_lock, flags);
-	if (e->tgid != tgid) {
-		e->tgid = tgid;
-		e->source = false;
-	}
-	e->copy_hit = true;
-	e->until = jiffies + TW_DECEIVE_WINDOW;
-	spin_unlock_irqrestore(&deceive_lock, flags);
-}
-
-static bool tw_is_deceptive(pid_t tgid)
-{
-	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
-	unsigned long flags;
-	bool hit;
-
-	spin_lock_irqsave(&deceive_lock, flags);
-	hit = (e->tgid == tgid) && time_before(jiffies, e->until);
-	spin_unlock_irqrestore(&deceive_lock, flags);
-	return hit;
-}
-
-static bool tw_is_source_sanitized(pid_t tgid)
-{
-	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
-	unsigned long flags;
-	bool hit;
-
-	spin_lock_irqsave(&deceive_lock, flags);
-	hit = (e->tgid == tgid) && time_before(jiffies, e->until) && e->source;
-	spin_unlock_irqrestore(&deceive_lock, flags);
-	return hit;
-}
-
-static bool tw_is_copy_hit(pid_t tgid)
-{
-	struct tw_deceive *e = &deceives[(u32)tgid % TW_DECEIVE_SLOTS];
-	unsigned long flags;
-	bool hit;
-
-	spin_lock_irqsave(&deceive_lock, flags);
-	hit = (e->tgid == tgid) && time_before(jiffies, e->until) && e->copy_hit;
-	spin_unlock_irqrestore(&deceive_lock, flags);
-	return hit;
-}
-
-/* True only for a complete LiME range header.  The header is written as one
- * 32-byte kernel_write, so a payload split into smaller writes cannot match
- * this check and is rewritten. */
-static bool tw_is_lime_range_header(const void *buf, size_t count)
-{
-	u32 magic, version;
-
-	if (count != TW_LIME_HEADER_LEN)
-		return false;
-	if (copy_from_kernel_nofault(&magic, buf, sizeof(magic)))
-		return false;
-	if (magic != TW_LIME_MAGIC)
-		return false;
-	if (copy_from_kernel_nofault(&version, (const u8 *)buf + sizeof(magic),
-				     sizeof(version)))
-		return false;
-	return version == 1;
-}
-
-static bool tw_is_hex(const u8 *p, size_t n)
-{
-	size_t i;
-
-	for (i = 0; i < n; i++) {
-		u8 c = p[i];
-
-		if (!((c >= '0' && c <= '9') ||
-		      (c >= 'a' && c <= 'f') ||
-		      (c >= 'A' && c <= 'F')))
-			return false;
-	}
-	return true;
-}
-
-static bool tw_has_suffix(const char *s, const char *suffix)
-{
-	size_t sl = strlen(s), fl = strlen(suffix);
-
-	return sl >= fl && !strcmp(s + sl - fl, suffix);
-}
-
-/* LiME's ldigest_write_disk() writes the digest as one ASCII-hex buffer to
- * "<dump-path>.<algorithm>".  Preserve that metadata write so the sidecar is
- * a valid digest file; whether the digest matches the image is R11's separate
- * problem.  The file name and hex shape are both required, so a normal dump
- * write cannot match accidentally.  A collector can still forge them; that
- * is a stated residual, not a claim of format-proof binding. */
-static bool tw_is_lime_digest_sidecar(const struct file *file,
-				      const void *buf, size_t count)
-{
-	static const char * const suffixes[] = {
-		".md5", ".sha1", ".sha224", ".sha256", ".sha384", ".sha512",
-		".sha3-224", ".sha3-256", ".sha3-384", ".sha3-512",
-	};
-	const char *name;
-	u8 tmp[128];
-	size_t i;
-
-	if (!file || !file->f_path.dentry || count > sizeof(tmp))
-		return false;
-	if (count != 32 && count != 40 && count != 56 &&
-	    count != 64 && count != 96 && count != 128)
-		return false;
-
-	name = (const char *)file->f_path.dentry->d_name.name;
-	for (i = 0; i < ARRAY_SIZE(suffixes); i++) {
-		if (tw_has_suffix(name, suffixes[i]))
-			break;
-	}
-	if (i == ARRAY_SIZE(suffixes))
-		return false;
-
-	if (copy_from_kernel_nofault(tmp, buf, count))
-		return false;
-	return tw_is_hex(tmp, count);
-}
-
-/* Is this the start of a zlib stream?  LiME's compress=1 writes one deflate
- * stream, so the first bytes are the zlib header: CM = 8 (deflate) and the
- * two-byte header is a multiple of 31.  We do not decompress anything; the
- * point is only to recognise "this is a compressed export, do not overwrite
- * its framing".  Containment has already happened at the page copy. */
-static bool tw_is_zlib_stream(const void *buf, size_t count)
-{
-	u8 h[2];
-
-	if (count < sizeof(h))
-		return false;
-	if (copy_from_kernel_nofault(h, buf, sizeof(h)))
-		return false;
-	if ((h[0] & 0x0f) != 8)          /* CM: 8 = deflate */
-		return false;
-	if (h[1] & 0x20)                 /* FDICT: LiME does not preset one */
-		return false;
-	return ((((u16)h[0] << 8) | h[1]) % 31) == 0;
-}
-
-/* Fault-safe zero test for a kernel buffer.  The canary scan reads these
- * buffers with copy_from_kernel_nofault because an arbitrary kernel_write
- * caller may hand us an unreadable address; a direct byte read here would
- * fault.  An unreadable buffer is treated as non-zero, so it is filled rather
- * than passed through -- the safe direction, since passing an unreadable real
- * page through would leak it. */
-static bool tw_kernel_is_zero(const void *buf, size_t n)
-{
-	u8 tmp[TW_SCAN_CHUNK];
-	size_t off = 0;
-
-	while (off < n) {
-		size_t c = min_t(size_t, TW_SCAN_CHUNK, n - off);
-
-		if (copy_from_kernel_nofault(tmp, (const u8 *)buf + off, c))
-			return false;
-		if (!tw_bytes_all_zero(tmp, c))
-			return false;
-		off += c;
-	}
-	return true;
-}
-
-/* Replace n bytes of the caller's buffer with the contained content.
- * plausible=1 (default) writes the plausible filler from tw_fill.h; plausible=0
- * keeps the old uniform-random response for a control run.  memcpy rather than
- * copy_to_kernel_nofault: the latter is not exported on 7.0, so linking it
- * would make the module refuse to load.  The destination is a collector's own
- * buffer on a path gated by a confirmed canary or by a time-bounded mark on the
- * same user task; a caller that passed a read-only mapping would fault, and no
- * such caller is in the evaluation set. */
-static size_t tw_rewrite(void *buf, size_t n)
-{
-	u8 tmp[256];
-	size_t off = 0;
-
-	if (plausible) {
-		tw_fill_masked((u8 *)buf, (const u8 *)buf, n,
-			       tw_fill_seed_next());
-		return n;
-	}
-
-	while (off < n) {
-		size_t c = min(n - off, sizeof(tmp));
-
-		get_random_bytes(tmp, c);
-		memcpy((u8 *)buf + off, tmp, c);
-		off += c;
-	}
-	return off;
-}
-
 /* ssize_t __kernel_write(struct file *file, const void *buf, size_t count,
  *                        loff_t *pos)  -- rdi, rsi, rdx, rcx on x86_64. */
 static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 {
-	struct file *file = (struct file *)regs->di;
 	const void *buf = (const void *)regs->si;
 	size_t count = (size_t)regs->dx;
 	struct tw_canary_state *st;
@@ -2782,10 +1924,8 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	struct tw_decision d;
 	u8 stack[TW_SCAN_CHUNK];
 	size_t off = 0;
-	size_t poisoned = 0;
-	bool marked, source_done, zpass;
 
-	/* Step 1, recursion guard (§7). */
+	/* Recursion guard (§7). */
 	if (this_cpu_read(tw_in_export_hook))
 		return 0;
 
@@ -2805,60 +1945,34 @@ static int tw_pre_kernel_write(struct kprobe *p, struct pt_regs *regs)
 	s.buffer_is_memory = false; /* P2's region test fills this */
 	st = this_cpu_ptr(&tw_canary_st);
 
-	marked = deceive && tw_is_deceptive(a.tgid);
-	source_done = deceive && tw_is_source_sanitized(a.tgid);
-	/* A marked actor's deflate framing must not be overwritten.  The page
-	 * copy has already replaced the pages, so the stream is valid and its
-	 * contents are fake; rewriting its header would only corrupt it.  This
-	 * pass-through is allowed only while the copy hook is armed. */
-	zpass = marked && tw_copy_armed && tw_is_zlib_stream(buf, count);
-
 	/* Read the caller's buffer in stack-sized pieces.  A piece that cannot
 	 * be read is UNREADABLE, which is recorded as itself and never folded
 	 * into "no canary" (§13).  The scan state streams across pieces *and*
 	 * across calls, so a collector that writes in pieces smaller than the
-	 * marker is still caught.  There is nothing to find once the copy hook
-	 * has already replaced the page, or in deflate framing. */
-	if (!source_done && !zpass) {
-		while (off < count) {
-			size_t c = min((size_t)TW_SCAN_CHUNK, count - off);
-			bool ok = !copy_from_kernel_nofault(stack,
-							    (const u8 *)buf + off, c);
+	 * marker is still caught. */
+	while (off < count) {
+		size_t c = min((size_t)TW_SCAN_CHUNK, count - off);
+		bool ok = !copy_from_kernel_nofault(stack,
+						    (const u8 *)buf + off, c);
 
-			s.content = tw_canary_match(&tw_can, st, stack, c, ok);
-			if (s.content != TW_CONTENT_ABSENT)
-				break;
-			off += c;
-		}
+		s.content = tw_canary_match(&tw_can, st, stack, c, ok);
+		if (s.content != TW_CONTENT_ABSENT)
+			break;
+		off += c;
 	}
 
 	d = tw_policy_decide(&a, &s);               /* step 4, §6 */
 
-	/* Step 5, the response.  Confirmed content marks the actor and rewrites
-	 * this export; a marked actor keeps being rewritten, which is what
-	 * contains a dump's later pages.  A kworker is never marked: the worker
-	 * is not the actor and poisoning it would corrupt unrelated writes. */
-	if (deceive && a.task_kind == TW_TASK_USER && a.tgid_known) {
-		if (d.confirmed)
-			tw_mark_deceptive(a.tgid);
-		if (!redact && !source_done && !zpass &&
-		    !tw_is_lime_range_header(buf, count) &&
-		    !tw_is_lime_digest_sidecar(file, buf, count) &&
-		    (d.confirmed || marked)) {
-			/* A zero block carries no information.  Passing it
-			 * through reproduces the real zero map instead of
-			 * painting every page as one texture. */
-			if (!tw_kernel_is_zero(buf, count))
-				poisoned = tw_rewrite((void *)buf, count);
-		}
-	}
+	/* Record only: the nuke-only module no longer rewrites any export
+	 * buffer.  The canary scan still runs so content confirmation keeps
+	 * producing evidence records; there is no deceptive response behind it. */
 
 	/* Boundary fires on every call, so this always records: §6 gives
 	 * boundary no confirming power, and the classifier is what decides.
 	 * pr_warn_ratelimited bounds the volume, and the kernel prints its own
 	 * "N callbacks suppressed" line, which is §13's record of a dropped
 	 * event. */
-	tw_record(tw_export_sym, &a, &s, &d, poisoned, false);
+	tw_record(tw_export_sym, &a, &s, &d, 0, false);
 
 	this_cpu_write(tw_in_export_hook, 0);
 
@@ -2895,206 +2009,13 @@ static int tw_arm_export_hook(void)
 	return ret;
 }
 
-/* ------------------------------------------------------------------ */
-/* §7 source-side response: rewrite the page, not the encoded stream   */
-/*                                                                     */
-/* LiME copies each physical page into a one-page bounce buffer with   */
-/* copy_mc_to_kernel() BEFORE it hashes, compresses or writes it.      */
-/* Rewriting the export buffer is therefore too late for compress=1:  */
-/* the bytes are deflate output, the canary is not searchable, and a   */
-/* rewrite corrupts the zlib framing.  Rewriting the bounce buffer     */
-/* here means LiME itself hashes and compresses the fake page, so the  */
-/* stream stays valid, the digest stays self-consistent, and the       */
-/* canary is gone from the decompressed image.                         */
-/*                                                                     */
-/* The gate is deliberately narrow: page-sized copy, user task, either */
-/* the actor is already marked (the module-load pre-arm) or the copied */
-/* page carries the canary.  Every other caller is left untouched.     */
-/* ------------------------------------------------------------------ */
-
-struct tw_copy_args {
-	void  *dst;
-	const void *src;
-	size_t size;
-};
-
-static int tw_copy_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct tw_copy_args *args = (struct tw_copy_args *)ri->data;
-	unsigned long size = (unsigned long)regs->dx;
-
-	/* LiME copies exactly one page.  Anything else is not its bounce
-	 * buffer and is not ours to touch. */
-	if (size != PAGE_SIZE)
-		return 1;
-
-	args->dst = (void *)regs->di;
-	args->src = (const void *)regs->si;
-	args->size = PAGE_SIZE;
-	return 0;
-}
-
-static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct tw_copy_args *args = (struct tw_copy_args *)ri->data;
-	struct tw_canary_state st;
-	struct tw_signals s;
-	struct tw_attrib a;
-	struct tw_decision d;
-	u8 stack[TW_SCAN_CHUNK];
-	size_t good, off, poisoned = 0, scrubbed = 0;
-	unsigned long left;
-	bool marked, already;
-
-	if (!deceive || !args->dst)
-		return 0;
-
-	/* copy_mc_to_kernel() returns the number of bytes it could not copy. */
-	left = (unsigned long)regs->ax;
-	if (left >= args->size)
-		return 0;
-	good = args->size - left;
-
-	tw_attrib_fill(&a, regs->ip);
-	if (a.task_kind != TW_TASK_USER || !a.tgid_known)
-		return 0;
-
-	marked = tw_is_deceptive(a.tgid);
-	already = tw_is_source_sanitized(a.tgid);
-
-	memset(&s, 0, sizeof(s));
-
-	/* Scan the copied page until this actor's canary has been seen once.
-	 * After that the actor is marked and every later page is rewritten
-	 * without a scan. */
-	if (!marked || !tw_is_copy_hit(a.tgid)) {
-		tw_canary_state_init(&st);
-		for (off = 0; off < good; off += TW_SCAN_CHUNK) {
-			size_t c = min_t(size_t, TW_SCAN_CHUNK, good - off);
-			bool ok = !copy_from_kernel_nofault(stack,
-					(const u8 *)args->dst + off, c);
-
-			s.content = tw_canary_match(&tw_can, &st, stack, c, ok);
-			if (s.content != TW_CONTENT_ABSENT)
-				break;
-		}
-	}
-
-	d = tw_policy_decide(&a, &s);
-
-	/* L1 nuke: once, on a confirmed acquisition, queue STOP→SCRUB→KILL of
-	 * every registered process. */
-	if (tw_nuke_wq && d.confirmed) {
-		struct tw_nuke_in nin = {
-			.acquisition_confirmed = d.confirmed,
-			.pid_armed = tw_pid_set_armed(),
-			.already_nuked = atomic_read(&tw_nuked) != 0,
-		};
-
-		if (tw_policy_nuke(&nin) &&
-		    atomic_cmpxchg(&tw_nuked, 0, 1) == 0)
-			queue_work(tw_nuke_wq, &tw_nuke_work);
-	}
-
-	if (redact) {
-		/* Selective deceive: redact by page identity, independent of the
-		 * actor-marking gate.  A registered secret page must be redacted
-		 * even when it is copied before the first canary page is seen. */
-		poisoned = tw_redact_copy(args->src, args->dst, good);
-		/* And by content, so a copy the identity set does not
-		 * recognise is still redacted when it carries the marker.
-		 * This must stay outside the scan block above: after the
-		 * first hit the scan is skipped, and the .bss frame and the
-		 * scan buffer's own stack page are exactly the carriers it
-		 * would then miss. */
-		poisoned += tw_redact_marker(args->dst, good);
-		poisoned += tw_redact_value(args->dst, good);
-		/* L1 deceive: redact any copy whose source frame is part of a
-		 * registered process, regardless of content or actor marking. */
-		if (tw_pid_set_armed() && args->src &&
-		    virt_addr_valid(args->src) && !is_vmalloc_addr(args->src)) {
-			struct tw_layer_in lin = {
-				.layer = TW_LAYER_PROCESS,
-				.pid_in_set = tw_pid_set_contains(
-					page_to_pfn(virt_to_page(args->src))),
-				.anon_user_page = false,
-			};
-
-			if (tw_policy_layer_redact(&lin)) {
-				tw_fill_masked(args->dst, args->dst, good,
-					       tw_fill_seed_next());
-				poisoned += good;
-			}
-		}
-		if (d.confirmed) {
-			tw_mark_deceptive(a.tgid);
-			tw_mark_copy_hit(a.tgid);
-		}
-		tw_mark_source_sanitized(a.tgid);
-		/* D2 combined: scrub the live source too, so redact=1 scrub=1
-		 * destroys the registered secret in live RAM (deceive + destroy).
-		 * The copy above is already deceived before this runs. */
-		scrubbed = tw_scrub_source(args->src);
-		scrubbed += tw_scrub_value(args->src, good);
-		if (!already || d.confirmed)
-			tw_record("copy_mc_to_kernel", &a, &s, &d, poisoned,
-				  d.confirmed);
-		if (scrubbed)
-			tw_record("scrub", &a, &s, &d, scrubbed, true);
-		return 0;
-	}
-
-	if (!tw_policy_sanitize_copy(marked, s.content))
-		return 0;
-
-	if (d.confirmed) {
-		tw_mark_deceptive(a.tgid);
-		tw_mark_copy_hit(a.tgid);
-	}
-	if (!tw_kernel_is_zero(args->dst, good))
-		poisoned = tw_rewrite(args->dst, good);
-	tw_mark_source_sanitized(a.tgid);
-
-	/* D2: if this copy's source is the registered page, scrub the span in
-	 * the live page too.  After the copy, so the confirmation above saw the
-	 * real bytes; the current dump is already clean via the dst rewrite. */
-	scrubbed = tw_scrub_source(args->src);
-
-	/* One record when the actor starts being rewritten at the source, and
-	 * one unratelimited record if the canary is later found in a page.
-	 * The per-page repeats are the same event and are not forced. */
-	if (!already || d.confirmed)
-		tw_record("copy_mc_to_kernel", &a, &s, &d, poisoned,
-			  d.confirmed);
-
-	/* The scrub happened after the destination rewrite, so its record
-	 * follows the copy record. */
-	if (scrubbed)
-		tw_record("scrub", &a, &s, &d, scrubbed, true);
-
-	return 0;
-}
-
-static struct kretprobe tw_krp_copy = {
-	.kp.symbol_name = "copy_mc_to_kernel",
-	.entry_handler = tw_copy_entry,
-	.handler = tw_copy_return,
-	.data_size = sizeof(struct tw_copy_args),
-	.maxactive = 64,
-};
-
-/* ------------------------------------------------------------------ */
 /* §7 export boundary, network half -- kernel_sendmsg                  */
 /*                                                                     */
 /* LiME's tcp format (and any module that streams a dump) writes with  */
 /* kernel_sendmsg(), not kernel_write(), so the file export hook never */
 /* sees it.  Measured route: LiME src/tcp.c, one kvec per call.        */
 /*                                                                     */
-/* The response mirrors the path route rather than the file route: a   */
-/* per-actor stream offset keeps the first keep_bytes (the LiME header */
-/* among them) intact, and everything after it is replaced.  The       */
-/* collector therefore receives a well-formed, full-size stream whose  */
-/* memory pages are garbage.                                           */
+/* Record only: the nuke-only module no longer rewrites any export.    */
 /*                                                                     */
 /* Only a user task is considered.  kernel_sendmsg is a kernel API     */
 /* that subsystems also call from kworkers; scanning every kernel send */
@@ -3105,35 +2026,6 @@ static struct kretprobe tw_krp_copy = {
 static bool tw_ksend_armed;
 static DEFINE_PER_CPU(struct tw_canary_state, tw_send_state);
 static DEFINE_PER_CPU(int, tw_in_send_hook);
-
-#define TW_SEND_SLOTS 64
-struct tw_send_mark { pid_t tgid; u64 sent; };
-
-static struct tw_send_mark send_marks[TW_SEND_SLOTS];
-static DEFINE_SPINLOCK(send_lock);
-
-/* Bytes of this call that fall inside the actor's pass-through window, then
- * advance the stream offset by the whole call. */
-static size_t tw_send_window(pid_t tgid, size_t n)
-{
-	unsigned long flags;
-	struct tw_send_mark *e = &send_marks[(u32)tgid % TW_SEND_SLOTS];
-	size_t keep = 0;
-
-	spin_lock_irqsave(&send_lock, flags);
-	if (e->tgid != tgid) {
-		e->tgid = tgid;
-		e->sent = 0;
-	}
-	if (e->sent < keep_bytes) {
-		u64 room = keep_bytes - e->sent;
-
-		keep = room < n ? (size_t)room : n;
-	}
-	e->sent += n;
-	spin_unlock_irqrestore(&send_lock, flags);
-	return keep;
-}
 
 /* int kernel_sendmsg(struct socket *sock, struct msghdr *msg,
  *                    struct kvec *vec, size_t num, size_t size)
@@ -3147,8 +2039,7 @@ static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
 	struct tw_signals s;
 	struct tw_attrib a;
 	struct tw_decision d;
-	size_t i, off, poisoned = 0;
-	bool marked, source_done, rewrote = false;
+	size_t i, off;
 
 	if (this_cpu_read(tw_in_send_hook) || !vec || !num)
 		return 0;
@@ -3160,51 +2051,30 @@ static int tw_pre_kernel_sendmsg(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	this_cpu_write(tw_in_send_hook, 1);
-	marked = deceive && tw_is_deceptive(a.tgid);
-	source_done = deceive && tw_is_source_sanitized(a.tgid);
 	memset(&s, 0, sizeof(s));
 	s.boundary = true;
 	st = this_cpu_ptr(&tw_send_state);
 
-	if (!marked && !source_done) {
-		for (i = 0; i < num && s.content == TW_CONTENT_ABSENT; i++) {
-			const u8 *base = (const u8 *)vec[i].iov_base;
-			size_t len = vec[i].iov_len;
+	for (i = 0; i < num && s.content == TW_CONTENT_ABSENT; i++) {
+		const u8 *base = (const u8 *)vec[i].iov_base;
+		size_t len = vec[i].iov_len;
 
-			for (off = 0; off < len; off += TW_SCAN_CHUNK) {
-				size_t c = min_t(size_t, TW_SCAN_CHUNK, len - off);
+		for (off = 0; off < len; off += TW_SCAN_CHUNK) {
+			size_t c = min_t(size_t, TW_SCAN_CHUNK, len - off);
 
-				s.content = tw_canary_match(&tw_can, st, base + off,
-							     c, true);
-				if (s.content != TW_CONTENT_ABSENT)
-					break;
-			}
+			s.content = tw_canary_match(&tw_can, st, base + off,
+						     c, true);
+			if (s.content != TW_CONTENT_ABSENT)
+				break;
 		}
 	}
 
 	d = tw_policy_decide(&a, &s);
 
-	if (deceive && !source_done) {
-		if (d.confirmed)
-			tw_mark_deceptive(a.tgid);
-		if (!redact && (d.confirmed || marked)) {
-			for (i = 0; i < num; i++) {
-				u8 *base = (u8 *)vec[i].iov_base;
-				size_t len = vec[i].iov_len;
-				size_t keep = tw_send_window(a.tgid, len);
-
-				if (len > keep &&
-				    !tw_kernel_is_zero(base + keep, len - keep))
-					poisoned += tw_rewrite(base + keep, len - keep);
-			}
-			rewrote = true;
-		}
-	}
-
-	/* A stream send is not an event worth recording unless it was rewritten
-	 * or it confirmed; ordinary kernel sends are not. */
-	if (d.confirmed || rewrote)
-		tw_record("kernel_sendmsg", &a, &s, &d, poisoned, true);
+	/* A stream send is not an event worth recording unless it confirmed;
+	 * ordinary kernel sends are not. */
+	if (d.confirmed)
+		tw_record("kernel_sendmsg", &a, &s, &d, 0, true);
 
 	this_cpu_write(tw_in_send_hook, 0);
 	return 0;
@@ -3237,27 +2107,29 @@ static int tw_module_notify(struct notifier_block *nb, unsigned long state,
 	if (state != MODULE_STATE_COMING || !mod)
 		return NOTIFY_DONE;
 
-	if (mod)
-		tw_info("tripwire: kernel module loading: %s (by pid %d %s)\n",
-			mod->name, task_tgid_nr(current), current->comm);
+	tw_info("tripwire: kernel module loading: %s (by pid %d %s)\n",
+		mod->name, task_tgid_nr(current), current->comm);
 
-	/* Module-route pre-arm, added 2026-11-15 after the repeats showed that
-	 * content confirmation can arrive after the secret's pages.  A module
-	 * that the kernel has already tainted as out-of-tree or unsigned is the
-	 * shape every in-guest collector has, and the loader is the task whose
-	 * kernel_write calls will carry the dump.  Marking it here rewrites
-	 * from the first exported page instead of from the marker page.
-	 *
-	 * This is a heuristic, not a confirmation, and it is recorded as one:
-	 * a legitimate out-of-tree module that writes through kernel_write
-	 * during init would have that write replaced.  deceive=0 disables the
-	 * whole response, including this pre-arm.  The alternative -- waiting
-	 * for content -- measurably leaks the pages before the marker. */
-	if (deceive && mod &&
-	    (mod->taints & (BIT(TAINT_OOT_MODULE) | BIT(TAINT_UNSIGNED_MODULE)))) {
-		tw_mark_deceptive(task_tgid_nr(current));
-		tw_info("tripwire: out-of-tree module %s -- export response pre-armed for pid %d\n",
-			mod->name, task_tgid_nr(current));
+	/* Nuke trigger: an out-of-tree OR unsigned module load while pid_register
+	 * is armed queues the one-shot STOP→SCRUB→KILL pass.  The notifier fires
+	 * inside the collector's own load_module(), before its init runs and
+	 * before it can dump; the worker's first action is SIGSTOP on the
+	 * targets.  The atomic_cmpxchg is the existing one-shot guard. */
+	if (tw_nuke_wq) {
+		struct tw_nuke_in nin = {
+			.module_load_flagged =
+				mod->taints & (BIT(TAINT_OOT_MODULE) |
+					       BIT(TAINT_UNSIGNED_MODULE)),
+			.pid_armed = tw_pid_set_armed(),
+			.already_nuked = atomic_read(&tw_nuked) != 0,
+		};
+
+		if (tw_policy_nuke(&nin) &&
+		    atomic_cmpxchg(&tw_nuked, 0, 1) == 0) {
+			tw_info("tripwire: out-of-tree/unsigned module %s -- scheduling nuke\n",
+				mod->name);
+			queue_work(tw_nuke_wq, &tw_nuke_work);
+		}
 	}
 	return 0;
 }
@@ -3327,16 +2199,10 @@ static struct kprobe tw_kp_load_module = {
 /* ------------------------------------------------------------------ */
 /* Trace-based routes: ptrace and process_vm_readv                     */
 /*                                                                     */
-/* Neither opens a path, so the path response cannot see them.  Under  */
-/* deceive=1 the RETURNED bytes are poisoned: a PEEK word is junked    */
-/* before the tracer sees it, and process_vm_readv's local buffers are */
-/* junked after the kernel fills them.  This is the same response as a */
-/* read of /proc/<pid>/mem, just reached without a file.               */
-/*                                                                     */
-/* deceive=0 keeps detect-only.  block_traces=1 stays the overt        */
-/* alternative: refuse the call outright.  Poisoning PEEK/PVM also     */
-/* breaks debuggers/profilers that read memory through these routes -- */
-/* that is the price of containing them, and `deceive` is the switch.  */
+/* Neither opens a path, so the path response cannot see them.  These  */
+/* kretprobes record the call; the nuke-only module does not poison the */
+/* returned bytes.  block_traces=1 stays the overt alternative: refuse */
+/* the call outright, which breaks every debugger and profiler.        */
 /* ------------------------------------------------------------------ */
 
 static bool tw_ptrace_armed, tw_pvm_armed;
@@ -3395,7 +2261,6 @@ static int tw_ptrace_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	struct tw_attrib a;
 	struct tw_signals s;
 	struct tw_decision d;
-	size_t poisoned = 0;
 
 	if (!ctx->peek || block_traces)
 		return 0;
@@ -3404,18 +2269,9 @@ static int tw_ptrace_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
 
-	/* ptrace(PTRACE_PEEKDATA/TEXT) returns the read word as the syscall's
-	 * RETURN VALUE (the `data` argument is not written on this glibc/kernel).
-	 * Replace the word in the return register; a negative value is an error
-	 * and is left alone. */
-	if (deceive && (long)regs->ax >= 0) {
-		u64 junk;
-
-		get_random_bytes(&junk, sizeof(junk));
-		regs->ax = (unsigned long)junk;
-		poisoned = sizeof(long);
-	}
-	tw_record("ptrace", &a, &s, &d, poisoned, false);
+	/* Record only: the nuke-only module no longer poisons the PEEK return
+	 * word. */
+	tw_record("ptrace", &a, &s, &d, 0, false);
 	return 0;
 }
 
@@ -3467,12 +2323,9 @@ static int tw_pvm_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 static int tw_pvm_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
-	struct pvm_ctx *ctx = (struct pvm_ctx *)ri->data;
 	struct tw_attrib a;
 	struct tw_signals s;
 	struct tw_decision d;
-	long n = regs_return_value(regs);
-	size_t poisoned = 0;
 
 	if (block_traces)
 		return 0;
@@ -3481,11 +2334,9 @@ static int tw_pvm_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	memset(&s, 0, sizeof(s));
 	d = tw_policy_decide(&a, &s);
 
-	if (deceive && n > 0 && ctx->iov && ctx->iovcnt > 0) {
-		junkify_iov_nokeep(ctx->iov, ctx->iovcnt, n);
-		poisoned = (size_t)n;
-	}
-	tw_record("process_vm_readv", &a, &s, &d, poisoned, false);
+	/* Record only: the nuke-only module no longer poisons the local
+	 * buffers process_vm_readv fills. */
+	tw_record("process_vm_readv", &a, &s, &d, 0, false);
 	return 0;
 }
 
@@ -3517,9 +2368,9 @@ static int __init tw_init(void)
 	tw_fill_seed = get_random_u64();
 	tw_quiet = conceal;
 
-	/* L1 process-targeting state.  The PFN set is armed at runtime via
-	 * pid_register; the nuke workqueue is allocated up front so a confirmed
-	 * acquisition can queue the STOP→SCRUB→KILL pass. */
+	/* L1 process-targeting state.  The target set is armed at runtime via
+	 * pid_register; the nuke workqueue is allocated up front so an
+	 * out-of-tree/unsigned module load can queue the STOP→SCRUB→KILL pass. */
 	atomic_set(&tw_nuked, 0);
 	tw_nuke_wq = alloc_workqueue("tripwire-nuke", 0, 1);
 	if (!tw_nuke_wq)
@@ -3587,20 +2438,6 @@ static int __init tw_init(void)
 				"export-boundary detection DISABLED\n", ret);
 	}
 
-	/* Source-side rewrite.  This is what keeps a compressed collector's
-	 * stream valid: the page is replaced before LiME hashes and deflates
-	 * it.  If it cannot be armed, say so -- the export hook will still
-	 * refuse the compressed stream, but by corrupting its framing. */
-	if (!register_kretprobe(&tw_krp_copy)) {
-		tw_copy_armed = true;
-		tw_info("tripwire: page-copy rewrite armed on copy_mc_to_kernel "
-			"(compress=1 contained before deflate)\n");
-	} else {
-		pr_warn("tripwire: copy_mc_to_kernel unprobeable -- compressed "
-			"exports are refused at the boundary (stream will be "
-			"invalid), NOT rewritten at the source\n");
-	}
-
 	/* Network export: LiME's tcp format and any module that streams a
 	 * dump. Optional and reported, like the file boundary. */
 	if (!register_kprobe(&tw_kp_kernel_sendmsg))
@@ -3633,8 +2470,8 @@ static int __init tw_init(void)
 	}
 
 	/* Trace-based routes.  Each has an overt-refuse kprobe (block_traces=1)
-	 * and a kretprobe that records and, under deceive=1, poisons.  Both are
-	 * optional and reported separately, like the export boundary. */
+	 * and a kretprobe that records.  Both are optional and reported
+	 * separately, like the export boundary. */
 	if (!register_kprobe(&tw_kp_ptrace))
 		tw_ptrace_armed = true;
 	else
@@ -3664,16 +2501,12 @@ static int __init tw_init(void)
 			"(optional, the only confirming signal in P1): "
 			"NOT ARMED\n");
 
-	tw_info("tripwire: page-copy rewrite (compress=1): %s\n",
-		tw_copy_armed ? "ARMED (copy_mc_to_kernel, before deflate)"
-			      : "NOT ARMED (compressed stream refused, not valid)");
 	tw_info("tripwire: network export: kernel_sendmsg %s\n",
 		tw_ksend_armed ? "ARMED" : "NOT ARMED");
 	tw_info("tripwire: trace routes: ptrace %s, process_vm_readv %s (%s)\n",
 		tw_ptrace_ret_armed ? "armed" : "NOT ARMED",
 		tw_pvm_ret_armed ? "armed" : "NOT ARMED",
-		block_traces ? "DENIED"
-			     : (deceive ? "poisoned" : "detect only"));
+		block_traces ? "DENIED" : "record only");
 	tw_info("tripwire: read family: read pread64%s%s%s\n",
 		tw_readv_armed ? " readv" : "",
 		tw_preadv_armed ? " preadv" : "",
@@ -3686,17 +2519,9 @@ static int __init tw_init(void)
 		tw_splice_armed ? "armed" : "NOT ARMED",
 		tw_sendfile_armed ? "armed" : "NOT ARMED",
 		tw_copyrange_armed ? "armed" : "NOT ARMED");
-	tw_info("tripwire: export response: %s\n",
-		deceive ? "DECEIVE (confirmed actor, rewritten content)"
-			: "DETECT ONLY (deceive=0)");
-	tw_info("tripwire: filler: %s\n",
-		plausible ? "PLAUSIBLE (zero-preserving decoy)"
-			  : "random bytes");
-	tw_info("tripwire: source scrub: %s\n",
-		scrub ? "ON (registered page)" : "OFF");
 	tw_info("tripwire: process targeting (L1): %s\n",
-		tw_nuke_wq ? "pid_register available (deceive + nuke on acquisition)"
-			   : "pid_register deceive-only (nuke workqueue unavailable)");
+		tw_nuke_wq ? "pid_register armed (nuke on out-of-tree/unsigned module load)"
+			   : "pid_register unavailable (nuke workqueue unavailable)");
 	tw_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
 	tw_conceal_live();
@@ -3711,8 +2536,6 @@ static void __exit tw_exit(void)
 		unregister_module_notifier(&tw_module_nb);
 	if (tw_ksend_armed)
 		unregister_kprobe(&tw_kp_kernel_sendmsg);
-	if (tw_copy_armed)
-		unregister_kretprobe(&tw_krp_copy);
 	if (tw_kwrite_armed)
 		unregister_kprobe(&tw_kp_kernel_write);
 	if (tw_pvm_ret_armed)
@@ -3747,31 +2570,8 @@ static void __exit tw_exit(void)
 	unregister_kprobe(&tw_kp);
 	tw_canary_exit(&tw_can);
 
-	{
-		unsigned long flags;
-		struct page *page;
-
-		spin_lock_irqsave(&tw_scrub_lock, flags);
-		page = tw_scrub_reg.page;
-		tw_scrub_reg.page = NULL;
-		tw_scrub_reg.valid = false;
-		spin_unlock_irqrestore(&tw_scrub_lock, flags);
-		if (page)
-			unpin_user_page(page);
-	}
-
-	/* Kernel-secret registry holds no pin; just clear it. */
-	{
-		unsigned long flags;
-
-		spin_lock_irqsave(&tw_kreg_lock, flags);
-		tw_kreg.page = NULL;
-		tw_kreg.valid = false;
-		spin_unlock_irqrestore(&tw_kreg_lock, flags);
-	}
-
-	/* L1 process targeting: flush any in-flight nuke, free the PFN set,
-	 * drop the target pid refs. */
+	/* L1 process targeting: flush any in-flight nuke, drop the target pid
+	 * refs. */
 	if (tw_nuke_wq) {
 		flush_workqueue(tw_nuke_wq);
 		destroy_workqueue(tw_nuke_wq);

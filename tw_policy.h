@@ -397,56 +397,6 @@ static inline bool tw_policy_scan_write(size_t count)
 	return count != 0;
 }
 
-/*
- * §7 — the source-side response, for a page copied into a collector's
- * bounce buffer before it is hashed or compressed.
- *
- * The copy itself is not an export and does not confirm.  It is the right
- * place to act because it is upstream of the collector's own digest and
- * deflate: a page replaced here stays consistent through both.  Rewrite when
- * the actor is already marked (the module-load pre-arm) or when the copied
- * page carries the canary (content confirmation).  An unreadable scan is not
- * a licence to rewrite: it is recorded as unreadable, never as a match.
- */
-static inline bool tw_policy_sanitize_copy(bool actor_marked,
-					   enum tw_content content)
-{
-	return actor_marked || content == TW_CONTENT_PRESENT;
-}
-
-/* ------------------------------------------------------------------ */
-/* §7.3 — the plausible filler: what to do with a contained block      */
-/*                                                                     */
-/* A real Linux image is mostly blank pages plus ordinary data.  The   */
-/* old response replaced every block with uniform random bytes, which  */
-/* is statistically obvious.  The filler keeps an all-zero block as it */
-/* is (it carries no information, and preserving it reproduces the     */
-/* real zero map) and replaces a non-zero block with plausible content.*/
-/*                                                                     */
-/* The decision is here; the byte generation is in tw_fill.h, because  */
-/* it must stay a pure, seedable function for the unit tests.          */
-/* ------------------------------------------------------------------ */
-
-enum tw_fill_class {
-	TW_FILL_PASS = 0,	/* all-zero: pass through unchanged */
-	TW_FILL_DECOY,		/* non-zero: replace with plausible content */
-};
-
-static inline bool tw_bytes_all_zero(const u8 *p, size_t n)
-{
-	size_t i;
-
-	for (i = 0; i < n; i++)
-		if (p[i])
-			return false;
-	return true;
-}
-
-static inline enum tw_fill_class tw_policy_fill_class(const u8 *p, size_t n)
-{
-	return tw_bytes_all_zero(p, n) ? TW_FILL_PASS : TW_FILL_DECOY;
-}
-
 /* ------------------------------------------------------------------ */
 /* §6 — the confirmation rule, stated once                             */
 /* ------------------------------------------------------------------ */
@@ -537,43 +487,6 @@ static inline bool tw_policy_deny_redirect(bool fd_is_bound)
 	return fd_is_bound;
 }
 
-/* ------------------------------------------------------------------ */
-/* §10 — universal coverage: which REGION a response may touch.        */
-/* "Sensitive data" is not a semantic predicate; universality means    */
-/* REGION coverage, not finding a secret inside an arbitrary binary.   */
-/* ------------------------------------------------------------------ */
-
-enum tw_layer {
-	TW_LAYER_VALUE = 0,   /* Layer 0 — named value / page identity (shipped) */
-	TW_LAYER_PROCESS,     /* Layer 1 — every resident page of a PID/comm      */
-	TW_LAYER_ALL_USER,    /* Layer 2 — every anonymous user page              */
-};
-
-/* Per-copy category inputs.  tw_main.c computes these in the kretprobe
- * (kernel-only); this header only combines them so the semantics stay
- * unit-testable like the rest of policy. */
-struct tw_layer_in {
-	enum tw_layer layer;
-	bool pid_in_set;       /* Layer 1: page's PFN is in the registered set    */
-	bool anon_user_page;   /* Layer 2: PageAnon(page) && !PageReserved(page)  */
-};
-
-/* Deceive: should the *copy* of this page be rewritten at this layer?
- * Layer 0 is deliberately NOT answered here — it keeps the shipped
- * identity/content path and is not a region test. */
-static inline bool tw_policy_layer_redact(const struct tw_layer_in *in)
-{
-	switch (in->layer) {
-	case TW_LAYER_ALL_USER:
-		return in->anon_user_page;
-	case TW_LAYER_PROCESS:
-		return in->pid_in_set;
-	case TW_LAYER_VALUE:
-	default:
-		return false;
-	}
-}
-
 /* Destroy scope (Layer 1 nuke, deferred one-pass only).  The 12-rule filter
  * from research/universal-destroy.md, with the R3 correction: do NOT reject a
  * VMA on vm_file alone — a COW'd private-file page is anon and holds the
@@ -612,17 +525,32 @@ static inline bool tw_policy_pid_match(s32 reg_tgid, u64 reg_start_boottime,
 	       reg_start_boottime == cur_start_boottime;
 }
 
-/* Nuke trigger: run the STOP→SCRUB→KILL pass exactly once, only when the
- * operator armed a PID and an acquisition is confirmed. */
+/* Nuke trigger: run the STOP→SCRUB→KILL pass exactly once, only when an
+ * out-of-tree OR unsigned module is loading and the operator armed PIDs. */
 struct tw_nuke_in {
-	bool acquisition_confirmed;
+	bool module_load_flagged;   /* mod->taints has OOT or UNSIGNED bit */
 	bool pid_armed;
 	bool already_nuked;
 };
 
 static inline bool tw_policy_nuke(const struct tw_nuke_in *in)
 {
-	return in->acquisition_confirmed && in->pid_armed && !in->already_nuked;
+	return in->module_load_flagged && in->pid_armed && !in->already_nuked;
+}
+
+/* Critical-PID refuse list, identical at arm time and kill time. */
+struct tw_guard_in {
+	bool tgid_le_one;
+	bool kernel_thread;
+	bool no_mm;
+	bool operator_ancestor;
+	bool critical_comm;
+};
+
+static inline bool tw_policy_nuke_refuse(const struct tw_guard_in *in)
+{
+	return in->tgid_le_one || in->kernel_thread || in->no_mm ||
+	       in->operator_ancestor || in->critical_comm;
 }
 
 #endif /* TW_POLICY_H */
