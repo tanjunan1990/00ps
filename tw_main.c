@@ -92,6 +92,14 @@
 #include <linux/mm.h>
 #include <linux/highmem.h>
 #include <linux/kstrtox.h>
+#include <linux/pid.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
+#include <linux/mmap_lock.h>
+#include <linux/slab.h>
+#include <linux/sort.h>
+#include <linux/workqueue.h>
+#include <linux/pagewalk.h>
 
 #include "tw_policy.h"
 #include "tw_fill.h"
@@ -296,6 +304,43 @@ struct tw_value {
 };
 static struct tw_value tw_value;
 static DEFINE_SPINLOCK(tw_value_lock);
+
+/* ------------------------------------------------------------------ */
+/* §10 Layer 1 — process targeting (deceive + nuke).                   */
+/*                                                                     */
+/* The operator registers one or more PIDs (comma-separated) instead   */
+/* of a secret's bytes.  The setter walks each target's mm once and    */
+/* caches the union of their present-page PFNs.  The copy hook then    */
+/* redacts any dumped page whose PFN is in the set (deceive), and a    */
+/* confirmed acquisition queues a one-pass STOP→SCRUB→KILL of every    */
+/* registered process (nuke).                                          */
+/* ------------------------------------------------------------------ */
+
+#define TW_PID_TARGETS_MAX 64     /* registered processes (multi-process apps) */
+#define TW_PID_SET_MAX     262144 /* cap: 1 GiB of 4 KiB pages                 */
+
+struct tw_pid_target {
+	s32 tgid;
+	char comm[TW_COMM_LEN];
+	u64 start_boottime_ns;
+	struct pid *pid;         /* stable handle for kill_pid(); get/put_pid */
+};
+
+struct tw_pid_set {
+	u64 *pfns;               /* sorted u64[]; membership = bsearch */
+	size_t count;
+	size_t cap;
+	struct tw_pid_target targets[TW_PID_TARGETS_MAX];
+	size_t ntargets;
+	bool armed;
+};
+
+static struct tw_pid_set tw_pid_set;
+static DEFINE_SPINLOCK(tw_pid_set_lock);
+
+static struct workqueue_struct *tw_nuke_wq;
+static struct work_struct tw_nuke_work;
+static atomic_t tw_nuked;
 
 /* Write "addr:len" (addr in hex, len decimal) to register; "0" to clear.
  * The store runs in the writer's context, so the writer must be the process
@@ -506,6 +551,389 @@ static const struct kernel_param_ops tw_value_ops = {
 	.get = tw_value_get,
 };
 module_param_cb(value_register, &tw_value_ops, NULL, 0200);
+
+/* --- §10 Layer 1 helpers -------------------------------------------- */
+
+struct tw_pfn_build {
+	u64 *pfns;
+	size_t count;
+	size_t cap;
+	bool overflow;
+};
+
+static int tw_pid_collect_pte(pte_t *pte, unsigned long addr,
+			      unsigned long next, struct mm_walk *walk)
+{
+	struct tw_pfn_build *b = walk->private;
+	struct page *page;
+
+	if (!pte_present(*pte))
+		return 0;
+	page = vm_normal_page(walk->vma, addr, *pte);
+	if (!page)
+		return 0;	/* zero page / special: carries no secret */
+	if (b->count >= b->cap) {
+		b->overflow = true;
+		return -ENOSPC;
+	}
+	b->pfns[b->count++] = page_to_pfn(page);
+	return 0;
+}
+
+static const struct mm_walk_ops tw_pid_walk_ops = {
+	.pte_entry = tw_pid_collect_pte,
+};
+
+struct tw_nuke_build {
+	size_t scrubbed;
+	size_t pages;
+};
+
+static int tw_nuke_pte(pte_t *pte, unsigned long addr,
+		       unsigned long next, struct mm_walk *walk)
+{
+	struct vm_area_struct *vma = walk->vma;
+	struct tw_nuke_build *b = walk->private;
+	struct tw_destroy_in in;
+	struct page *page;
+	void *k;
+
+	if (!pte_present(*pte))
+		return 0;
+	page = vm_normal_page(vma, addr, *pte);
+	if (!page)
+		return 0;	/* zero page / special: nothing to scrub */
+
+	memset(&in, 0, sizeof(in));
+	in.file_backed = vma->vm_file != NULL;
+	in.shared = (vma->vm_flags & VM_SHARED) != 0;
+	in.writable = (vma->vm_flags & VM_WRITE) != 0;
+	in.present_write = pte_write(*pte);
+	in.anon = PageAnon(page);
+	in.mapcount_one = page_mapcount(page) == 1;
+	in.thp = PageCompound(page);
+	in.zero_page = false;
+
+	if (!tw_policy_destroy_scope(&in))
+		return 0;
+
+	get_page(page);
+	k = kmap_local_page(page);
+	tw_fill_bytes(k, PAGE_SIZE, tw_fill_seed_next());
+	kunmap_local(k);
+	put_page(page);
+
+	b->pages++;
+	b->scrubbed++;
+	return 0;
+}
+
+static const struct mm_walk_ops tw_nuke_walk_ops = {
+	.pte_entry = tw_nuke_pte,
+};
+
+/* Walk every VMA of an mm.  walk_page_range() asserts mmap_lock is held; the
+ * caller takes it.  Per-VMA instead of 0..TASK_SIZE so no arch constant is
+ * needed, and gaps (which hold no pages) are skipped for free. */
+static int tw_walk_vmas(struct mm_struct *mm,
+			const struct mm_walk_ops *ops, void *private)
+{
+	struct vm_area_struct *vma;
+	int ret = 0;
+
+	for (vma = mm->mmap; vma; vma = vma->vm_next) {
+		ret = walk_page_range(mm, vma->vm_start, vma->vm_end,
+				      ops, private);
+		if (ret)
+			break;
+	}
+	return ret;
+}
+
+static int tw_pfn_cmp(const void *a, const void *b)
+{
+	u64 x = *(const u64 *)a;
+	u64 y = *(const u64 *)b;
+
+	return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static size_t tw_pfn_dedup(u64 *pfns, size_t n)
+{
+	size_t i, j = 0;
+
+	for (i = 0; i < n; i++)
+		if (i == 0 || pfns[i] != pfns[j - 1])
+			pfns[j++] = pfns[i];
+	return j;
+}
+
+/* O(log n) membership over the sorted PFN array.  Takes the registry lock: the
+ * kretprobe handler is atomic and the search is ~18 comparisons, so the lock
+ * hold time is nanoseconds. */
+static bool tw_pid_set_contains(u64 pfn)
+{
+	unsigned long flags;
+	size_t lo, hi;
+	bool found = false;
+
+	spin_lock_irqsave(&tw_pid_set_lock, flags);
+	if (tw_pid_set.pfns && tw_pid_set.count) {
+		lo = 0;
+		hi = tw_pid_set.count;
+		while (lo < hi) {
+			size_t mid = lo + (hi - lo) / 2;
+
+			if (tw_pid_set.pfns[mid] < pfn)
+				lo = mid + 1;
+			else
+				hi = mid;
+		}
+		found = lo < tw_pid_set.count && tw_pid_set.pfns[lo] == pfn;
+	}
+	spin_unlock_irqrestore(&tw_pid_set_lock, flags);
+	return found;
+}
+
+static bool tw_pid_set_armed(void)
+{
+	return READ_ONCE(tw_pid_set.armed);
+}
+
+/* Release the PFN array and every target pid ref.  Called from the setter
+ * (process context) and from tw_exit. */
+static void tw_pid_set_clear(void)
+{
+	unsigned long flags;
+	u64 *oldpfns;
+	size_t i;
+
+	spin_lock_irqsave(&tw_pid_set_lock, flags);
+	oldpfns = tw_pid_set.pfns;
+	tw_pid_set.pfns = NULL;
+	tw_pid_set.count = 0;
+	tw_pid_set.armed = false;
+	for (i = 0; i < tw_pid_set.ntargets; i++)
+		if (tw_pid_set.targets[i].pid)
+			put_pid(tw_pid_set.targets[i].pid);
+	tw_pid_set.ntargets = 0;
+	memset(tw_pid_set.targets, 0, sizeof(tw_pid_set.targets));
+	spin_unlock_irqrestore(&tw_pid_set_lock, flags);
+
+	if (oldpfns)
+		kvfree(oldpfns);
+}
+
+/* Write a comma-separated PID list (decimal) to arm process targeting; "0"
+ * clears.  The store runs in the writer's context, so the PIDs resolve in the
+ * operator's PID namespace.  Each target's mm is walked once, and the union of
+ * present-page PFNs is cached. */
+static int tw_pid_register_set(const char *val, const struct kernel_param *kp)
+{
+	char *buf, *p, *tok;
+	u64 *newpfns = NULL;
+	struct tw_pid_target newtargets[TW_PID_TARGETS_MAX];
+	size_t ntargets = 0, count = 0;
+	unsigned long flags;
+	int ret = 0;
+
+	if (!val)
+		return -EINVAL;
+
+	buf = kstrdup(val, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	{
+		size_t n = strlen(buf);
+
+		if (n && buf[n - 1] == '\n')
+			buf[n - 1] = '\0';
+	}
+
+	if (buf[0] == '0' && buf[1] == '\0') {
+		kfree(buf);
+		tw_pid_set_clear();
+		return 0;
+	}
+
+	newpfns = kvmalloc_array(TW_PID_SET_MAX, sizeof(u64), GFP_KERNEL);
+	if (!newpfns) {
+		kfree(buf);
+		return -ENOMEM;
+	}
+	memset(newtargets, 0, sizeof(newtargets));
+
+	p = buf;
+	while ((tok = strsep(&p, ",")) != NULL) {
+		struct task_struct *task;
+		struct mm_struct *mm;
+		struct tw_pfn_build b = {
+			.pfns = newpfns,
+			.count = count,
+			.cap = TW_PID_SET_MAX,
+			.overflow = false,
+		};
+		long pid;
+		int wr;
+
+		if (ntargets >= TW_PID_TARGETS_MAX) {
+			ret = -E2BIG;
+			goto out_err;
+		}
+		if (kstrtol(tok, 10, &pid) || pid <= 0) {
+			ret = -EINVAL;
+			goto out_err;
+		}
+
+		task = find_get_task_by_vpid((pid_t)pid);
+		if (!task) {
+			ret = -ESRCH;
+			goto out_err;
+		}
+		mm = get_task_mm(task);
+		if (!mm) {
+			put_task_struct(task);
+			ret = -ESRCH;
+			goto out_err;
+		}
+
+		newtargets[ntargets].tgid = task_tgid_nr(task);
+		memcpy(newtargets[ntargets].comm, task->comm, TW_COMM_LEN);
+		newtargets[ntargets].comm[TW_COMM_LEN - 1] = '\0';
+		newtargets[ntargets].start_boottime_ns = task->start_boottime;
+		newtargets[ntargets].pid = get_pid(task_pid(task));
+		ntargets++;
+
+		mmap_read_lock(mm);
+		wr = tw_walk_vmas(mm, &tw_pid_walk_ops, &b);
+		mmap_read_unlock(mm);
+		mmput(mm);
+		put_task_struct(task);
+
+		if (wr < 0 && wr != -ENOSPC) {
+			ret = wr;
+			goto out_err;
+		}
+		if (b.overflow) {
+			ret = -E2BIG;
+			goto out_err;
+		}
+		count = b.count;
+	}
+
+	sort(newpfns, count, sizeof(u64), tw_pfn_cmp, NULL);
+	count = tw_pfn_dedup(newpfns, count);
+
+	/* Publish atomically; free the previous set outside the lock. */
+	{
+		u64 *oldpfns;
+		size_t i;
+
+		spin_lock_irqsave(&tw_pid_set_lock, flags);
+		oldpfns = tw_pid_set.pfns;
+		for (i = 0; i < tw_pid_set.ntargets; i++)
+			if (tw_pid_set.targets[i].pid)
+				put_pid(tw_pid_set.targets[i].pid);
+		memcpy(tw_pid_set.targets, newtargets,
+		       ntargets * sizeof(newtargets[0]));
+		tw_pid_set.ntargets = ntargets;
+		tw_pid_set.pfns = newpfns;
+		tw_pid_set.count = count;
+		tw_pid_set.cap = TW_PID_SET_MAX;
+		tw_pid_set.armed = true;
+		spin_unlock_irqrestore(&tw_pid_set_lock, flags);
+
+		if (oldpfns)
+			kvfree(oldpfns);
+	}
+
+	kfree(buf);
+	tw_info("tripwire: pid_register armed %zu process(es), %zu pages\n",
+		ntargets, count);
+	return 0;
+
+out_err:
+	{
+		size_t i;
+
+		for (i = 0; i < ntargets; i++)
+			if (newtargets[i].pid)
+				put_pid(newtargets[i].pid);
+	}
+	if (newpfns)
+		kvfree(newpfns);
+	kfree(buf);
+	return ret;
+}
+
+static int tw_pid_register_get(char *buffer, const struct kernel_param *kp)
+{
+	return 0;	/* write-only */
+}
+
+static const struct kernel_param_ops tw_pid_ops = {
+	.set = tw_pid_register_set,
+	.get = tw_pid_register_get,
+};
+module_param_cb(pid_register, &tw_pid_ops, NULL, 0200);
+
+/* One-pass STOP→SCRUB→KILL of every registered process.  Runs on the
+ * workqueue (process context: may sleep, GUP, kmap).  STOP before SCRUB
+ * removes the data race; SCRUB before KILL is load-bearing — SIGKILL frees
+ * pages with their contents intact, so kill-first cannot reach the bytes. */
+static void tw_nuke_run(struct work_struct *work)
+{
+	struct tw_pid_target snap[TW_PID_TARGETS_MAX];
+	size_t n, i;
+	unsigned long flags;
+
+	spin_lock_irqsave(&tw_pid_set_lock, flags);
+	n = tw_pid_set.ntargets;
+	memcpy(snap, tw_pid_set.targets, n * sizeof(snap[0]));
+	for (i = 0; i < n; i++)
+		if (snap[i].pid)
+			get_pid(snap[i].pid);
+	spin_unlock_irqrestore(&tw_pid_set_lock, flags);
+
+	/* STOP */
+	for (i = 0; i < n; i++)
+		if (snap[i].pid)
+			kill_pid(snap[i].pid, SIGSTOP, 1);
+
+	/* SCRUB */
+	for (i = 0; i < n; i++) {
+		struct task_struct *task;
+		struct mm_struct *mm;
+		struct tw_nuke_build b = { .scrubbed = 0, .pages = 0 };
+
+		if (!snap[i].pid)
+			continue;
+		task = pid_task(snap[i].pid, PIDTYPE_PID);
+		if (!task)
+			continue;
+		if (!tw_policy_pid_match(snap[i].tgid, snap[i].start_boottime_ns,
+					 task_tgid_nr(task), task->start_boottime))
+			continue;
+		mm = get_task_mm(task);
+		if (!mm)
+			continue;
+		mmap_read_lock(mm);
+		tw_walk_vmas(mm, &tw_nuke_walk_ops, &b);
+		mmap_read_unlock(mm);
+		mmput(mm);
+		tw_info("tripwire: nuke scrubbed %zu pages (pid %d)\n",
+			b.scrubbed, snap[i].tgid);
+	}
+
+	/* KILL */
+	for (i = 0; i < n; i++)
+		if (snap[i].pid)
+			kill_pid(snap[i].pid, SIGKILL, 1);
+
+	for (i = 0; i < n; i++)
+		if (snap[i].pid)
+			put_pid(snap[i].pid);
+}
 
 /* Scrub the registered span if this copy's source is the pinned page.
  * Returns the number of bytes written, or 0 if this was not that page.
@@ -2511,6 +2939,20 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	d = tw_policy_decide(&a, &s);
 
+	/* L1 nuke: once, on a confirmed acquisition, queue STOP→SCRUB→KILL of
+	 * every registered process. */
+	if (tw_nuke_wq && d.confirmed) {
+		struct tw_nuke_in nin = {
+			.acquisition_confirmed = d.confirmed,
+			.pid_armed = tw_pid_set_armed(),
+			.already_nuked = atomic_read(&tw_nuked) != 0,
+		};
+
+		if (tw_policy_nuke(&nin) &&
+		    atomic_cmpxchg(&tw_nuked, 0, 1) == 0)
+			queue_work(tw_nuke_wq, &tw_nuke_work);
+	}
+
 	if (redact) {
 		/* Selective deceive: redact by page identity, independent of the
 		 * actor-marking gate.  A registered secret page must be redacted
@@ -2524,6 +2966,22 @@ static int tw_copy_return(struct kretprobe_instance *ri, struct pt_regs *regs)
 		 * would then miss. */
 		poisoned += tw_redact_marker(args->dst, good);
 		poisoned += tw_redact_value(args->dst, good);
+		/* L1 deceive: redact any copy whose source frame is part of a
+		 * registered process, regardless of content or actor marking. */
+		if (tw_pid_set_armed() && args->src &&
+		    virt_addr_valid(args->src) && !is_vmalloc_addr(args->src)) {
+			struct tw_layer_in lin = {
+				.layer = TW_LAYER_PROCESS,
+				.pid_in_set = tw_pid_set_contains(
+					page_to_pfn(virt_to_page(args->src))),
+				.anon_user_page = false,
+			};
+
+			if (tw_policy_layer_redact(&lin))
+				poisoned += tw_fill_masked(args->dst, args->dst,
+							   good,
+							   tw_fill_seed_next());
+		}
 		if (d.confirmed) {
 			tw_mark_deceptive(a.tgid);
 			tw_mark_copy_hit(a.tgid);
@@ -3015,6 +3473,16 @@ static int __init tw_init(void)
 	tw_fill_seed = get_random_u64();
 	tw_quiet = conceal;
 
+	/* L1 process-targeting state.  The PFN set is armed at runtime via
+	 * pid_register; the nuke workqueue is allocated up front so a confirmed
+	 * acquisition can queue the STOP→SCRUB→KILL pass. */
+	atomic_set(&tw_nuked, 0);
+	tw_nuke_wq = alloc_workqueue("tripwire-nuke", 0, 1);
+	if (!tw_nuke_wq)
+		pr_warn("tripwire: nuke workqueue unavailable -- L1 destroy disabled\n");
+	else
+		INIT_WORK(&tw_nuke_work, tw_nuke_run);
+
 	/* Plant the content marker first: the export hook armed below reads
 	 * it, and a sensor that can be observed before its canary exists would
 	 * report "no content" for a dump that did in fact carry it. */
@@ -3182,6 +3650,9 @@ static int __init tw_init(void)
 			  : "random bytes");
 	tw_info("tripwire: source scrub: %s\n",
 		scrub ? "ON (registered page)" : "OFF");
+	tw_info("tripwire: process targeting (L1): %s\n",
+		tw_nuke_wq ? "pid_register available (deceive + nuke on acquisition)"
+			   : "pid_register deceive-only (nuke workqueue unavailable)");
 	tw_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
 	tw_conceal_live();
@@ -3254,6 +3725,15 @@ static void __exit tw_exit(void)
 		tw_kreg.valid = false;
 		spin_unlock_irqrestore(&tw_kreg_lock, flags);
 	}
+
+	/* L1 process targeting: flush any in-flight nuke, free the PFN set,
+	 * drop the target pid refs. */
+	if (tw_nuke_wq) {
+		flush_workqueue(tw_nuke_wq);
+		destroy_workqueue(tw_nuke_wq);
+		tw_nuke_wq = NULL;
+	}
+	tw_pid_set_clear();
 
 	tw_info("tripwire: unloaded\n");
 }

@@ -537,4 +537,92 @@ static inline bool tw_policy_deny_redirect(bool fd_is_bound)
 	return fd_is_bound;
 }
 
+/* ------------------------------------------------------------------ */
+/* §10 — universal coverage: which REGION a response may touch.        */
+/* "Sensitive data" is not a semantic predicate; universality means    */
+/* REGION coverage, not finding a secret inside an arbitrary binary.   */
+/* ------------------------------------------------------------------ */
+
+enum tw_layer {
+	TW_LAYER_VALUE = 0,   /* Layer 0 — named value / page identity (shipped) */
+	TW_LAYER_PROCESS,     /* Layer 1 — every resident page of a PID/comm      */
+	TW_LAYER_ALL_USER,    /* Layer 2 — every anonymous user page              */
+};
+
+/* Per-copy category inputs.  tw_main.c computes these in the kretprobe
+ * (kernel-only); this header only combines them so the semantics stay
+ * unit-testable like the rest of policy. */
+struct tw_layer_in {
+	enum tw_layer layer;
+	bool pid_in_set;       /* Layer 1: page's PFN is in the registered set    */
+	bool anon_user_page;   /* Layer 2: PageAnon(page) && !PageReserved(page)  */
+};
+
+/* Deceive: should the *copy* of this page be rewritten at this layer?
+ * Layer 0 is deliberately NOT answered here — it keeps the shipped
+ * identity/content path and is not a region test. */
+static inline bool tw_policy_layer_redact(const struct tw_layer_in *in)
+{
+	switch (in->layer) {
+	case TW_LAYER_ALL_USER:
+		return in->anon_user_page;
+	case TW_LAYER_PROCESS:
+		return in->pid_in_set;
+	case TW_LAYER_VALUE:
+	default:
+		return false;
+	}
+}
+
+/* Destroy scope (Layer 1 nuke, deferred one-pass only).  The 12-rule filter
+ * from research/universal-destroy.md, with the R3 correction: do NOT reject a
+ * VMA on vm_file alone — a COW'd private-file page is anon and holds the
+ * secret.  The per-page tests (present_write, anon, mapcount_one) select it;
+ * the still-shared page-cache page fails `anon`/`present_write`. */
+struct tw_destroy_in {
+	bool file_backed;      /* vma->vm_file != NULL   (NOT a rejection by itself) */
+	bool shared;           /* VM_SHARED                                        */
+	bool writable;         /* VM_WRITE                                          */
+	bool present_write;    /* pte_present && pte_write                          */
+	bool anon;             /* PageAnon(page)                                    */
+	bool mapcount_one;     /* page_mapcount(page) == 1                          */
+	bool thp;              /* PageTransCompound / PageTransHuge                 */
+	bool zero_page;        /* vm_normal_page() returned NULL (zero/special)     */
+};
+
+static inline bool tw_policy_destroy_scope(const struct tw_destroy_in *in)
+{
+	return in->present_write &&
+	       !in->shared &&
+	       in->writable &&
+	       in->anon &&
+	       in->mapcount_one &&
+	       !in->thp &&
+	       !in->zero_page;
+	/* NOTE: file_backed is deliberately absent from the conjunction — a
+	 * COW'd private-file page is anonymous and must be IN scope (R3 fix). */
+}
+
+/* PID-recycle guard: the id alone is ambiguous across time; the process start
+ * time disambiguates it (same fields tw_attrib_task() already records). */
+static inline bool tw_policy_pid_match(s32 reg_tgid, u64 reg_start_boottime,
+				       s32 cur_tgid, u64 cur_start_boottime)
+{
+	return reg_tgid == cur_tgid &&
+	       reg_start_boottime == cur_start_boottime;
+}
+
+/* Nuke trigger: run the STOP→SCRUB→KILL pass exactly once, only when the
+ * operator armed a PID and an acquisition is confirmed. */
+struct tw_nuke_in {
+	bool acquisition_confirmed;
+	bool pid_armed;
+	bool already_nuked;
+};
+
+static inline bool tw_policy_nuke(const struct tw_nuke_in *in)
+{
+	return in->acquisition_confirmed && in->pid_armed && !in->already_nuked;
+}
+
 #endif /* TW_POLICY_H */
