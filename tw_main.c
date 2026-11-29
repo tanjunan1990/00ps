@@ -1074,8 +1074,11 @@ static bool tw_observe_open(const char *path, u64 open_flags,
 				.pid_armed            = tw_pid_set_armed(),
 				.already_nuked        = atomic_read(&tw_nuked) != 0,
 			};
-			if (tw_policy_nuke_on_open(&oin))
+			if (tw_policy_nuke_on_open(&oin)) {
+				pr_warn("tripwire: memory-channel open by pid %d (%s) -- allowing reads, scheduling nuke\n",
+					task_tgid_nr(current), current->comm);
 				tw_nuke_schedule();
+			}
 		}
 		break;
 	case TW_OPEN_PROC_META:
@@ -1096,8 +1099,13 @@ static bool tw_observe_open(const char *path, u64 open_flags,
 	s->context_hits = hits;
 
 	/* The one response P1 keeps, unchanged from v0.4.  Whether it survives
-	 * is Open item 6; it is not P1's to decide. */
-	if (cls == TW_OPEN_MEM_DEV && tw_policy_deny_open(cls, poison, false))
+	 * is Open item 6; it is not P1's to decide.
+	 *
+	 * POC allow-race: nuke_on_channel_open also selects "allow the open".
+	 * The collector then reads real memory while the nuke races it; this is
+	 * the destroy-only posture, not poison and not block. */
+	if (cls == TW_OPEN_MEM_DEV &&
+	    tw_policy_deny_open(cls, poison || nuke_on_channel_open, false))
 		return true;
 
 	/* The kretprobe entry handler classifies this same open again and
@@ -2437,8 +2445,14 @@ static int __init tw_init(void)
 	}
 
 	/* Poison mode needs the read-path hooks.  If they cannot be armed,
-	 * fall back to plain blocking -- fail-safe is the louder response. */
-	if (poison) {
+	 * fall back to plain blocking -- fail-safe is the louder response.
+	 *
+	 * POC allow-race: when nuke_on_channel_open is set the open is allowed
+	 * and the read path is left untouched, so AVML gets a genuine image
+	 * while the nuke races it.  Arming the poison engine here would hand the
+	 * collector a junk image that still looks full-size -- the silent-wrong
+	 * failure the design review warned about. */
+	if (poison && !nuke_on_channel_open) {
 		ret = tw_arm_poison();
 		if (ret) {
 			pr_warn("tripwire: poison hooks unavailable (%d) -- "
@@ -2561,8 +2575,10 @@ static int __init tw_init(void)
 	else
 		tw_info("tripwire: process targeting (L1): pid_register unavailable "
 			"(nuke workqueue unavailable)\n");
-	tw_info("tripwire: loaded (detect + resist; memory channels %s)\n",
-		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
+	tw_info("tripwire: loaded (detect + destroy; memory channels %s)\n",
+		nuke_on_channel_open ? "ALLOWED (real reads; nuke on open)"
+				     : poison ? "POISONED (junk reads)"
+					      : "DENIED (block mode)");
 	tw_conceal_live();
 	return 0;
 }
