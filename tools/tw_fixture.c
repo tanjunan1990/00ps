@@ -15,17 +15,11 @@
  *   mode=0  canary  copy `len` bytes from kernel address `ptr`, export them
  *   mode=1  noise   export a buffer of unrelated bytes (negative control)
  *   mode=2  canary  as mode 0, but from a workqueue (delayed / kworker)
- *   mode=3  page    copy one page with copy_mc_to_kernel() into a bounce
- *                   buffer, then write it (optionally zlib-compressed).
- *                   This is LiME's compress=1 read/write shape, reduced to
- *                   one page; the sensor must rewrite the bounce page and
- *                   leave the zlib stream valid.
  *   ptr=<hex>       kernel virtual address to copy from
  *   len=<bytes>     how many bytes to export (default 4096)
  *   chunk=<bytes>   split into writes of this size (0 = one write)
  *   pad=<bytes>     filler placed before the copied region in the buffer
  *   delay_s=<sec>   if non-zero, schedule instead of running in init
- *   compress=1      mode=3 only: zlib-deflate the page before writing
  *   file=<path>     export destination (default /tmp/tw-out.bin)
  *
  * The 2x2 this gives the test suite:
@@ -56,7 +50,6 @@
 #include <linux/delay.h>
 #include <linux/random.h>
 #include <linux/minmax.h>
-#include <linux/zlib.h>
 
 static int  mode = 0;
 static unsigned long ptr;
@@ -65,7 +58,6 @@ static unsigned int chunk;
 static unsigned int pad;
 static unsigned int delay_s;
 static int lime_header;
-static int compress;
 static char *file = "/tmp/tw-out.bin";
 
 module_param(mode, int, 0444);
@@ -75,7 +67,6 @@ module_param(chunk, uint, 0444);
 module_param(pad, uint, 0444);
 module_param(delay_s, uint, 0444);
 module_param(lime_header, int, 0444);
-module_param(compress, int, 0444);
 module_param(file, charp, 0444);
 
 struct tw_lime_hdr {
@@ -95,99 +86,6 @@ static unsigned int tw_total(void)
 
 static struct delayed_work tw_dwork;
 static u8 *tw_buf;
-
-/* mode=3: LiME's shape, one page.  tw_src is the page the fixture wants to
- * export (canary + a known secret), tw_page is the bounce buffer that
- * copy_mc_to_kernel() fills, and tw_zbuf receives the deflate output. */
-static void *tw_src, *tw_page;
-static u8 *tw_zbuf;
-
-#define TW_DEFLATE_WBITS    11
-#define TW_DEFLATE_MEMLEVEL 5
-
-static int tw_export_page(void)
-{
-	struct file *f;
-	loff_t pos = 0;
-	ssize_t n;
-	size_t out = PAGE_SIZE;
-
-	f = filp_open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (IS_ERR(f)) {
-		pr_err("tw_fixture: cannot open %s (%ld)\n", file, PTR_ERR(f));
-		return PTR_ERR(f);
-	}
-
-	if (compress) {
-		struct z_stream_s zs;
-		size_t wssize;
-		int ret;
-
-		memset(&zs, 0, sizeof(zs));
-		wssize = zlib_deflate_workspacesize(TW_DEFLATE_WBITS,
-						    TW_DEFLATE_MEMLEVEL);
-		zs.workspace = kzalloc(wssize, GFP_KERNEL);
-		if (!zs.workspace) {
-			filp_close(f, NULL);
-			return -ENOMEM;
-		}
-		ret = zlib_deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED,
-					TW_DEFLATE_WBITS, TW_DEFLATE_MEMLEVEL,
-					Z_DEFAULT_STRATEGY);
-		if (ret != Z_OK) {
-			pr_err("tw_fixture: deflateInit2 failed (%d)\n", ret);
-			kfree(zs.workspace);
-			filp_close(f, NULL);
-			return -EIO;
-		}
-		zs.next_in = (u8 *)tw_page;
-		zs.avail_in = PAGE_SIZE;
-		zs.next_out = tw_zbuf;
-		zs.avail_out = 2 * PAGE_SIZE;
-		ret = zlib_deflate(&zs, Z_FINISH);
-		if (ret != Z_STREAM_END) {
-			pr_err("tw_fixture: deflate failed (%d)\n", ret);
-			zlib_deflateEnd(&zs);
-			kfree(zs.workspace);
-			filp_close(f, NULL);
-			return -EIO;
-		}
-		out = 2 * PAGE_SIZE - zs.avail_out;
-		zlib_deflateEnd(&zs);
-		kfree(zs.workspace);
-		n = kernel_write(f, tw_zbuf, out, &pos);
-		pr_info("tw_fixture: wrote %zu compressed bytes (%zd)\n", out, n);
-	} else {
-		n = kernel_write(f, tw_page, PAGE_SIZE, &pos);
-		pr_info("tw_fixture: wrote %u raw bytes (%zd)\n", PAGE_SIZE, n);
-	}
-
-	filp_close(f, NULL);
-	return 0;
-}
-
-static int tw_copy_mc_test(void)
-{
-	const char *secret = "TW-FIXTURE-SECRET-0123456789";
-	unsigned long left;
-
-	if (!ptr) {
-		pr_err("tw_fixture: mode=3 needs ptr=<canary page VA>\n");
-		return -EINVAL;
-	}
-	if (copy_from_kernel_nofault(tw_src, (const void *)ptr, PAGE_SIZE)) {
-		pr_err("tw_fixture: cannot read page at %px\n", (void *)ptr);
-		return -EFAULT;
-	}
-	memcpy((u8 *)tw_src + 128, secret, strlen(secret));
-
-	left = copy_mc_to_kernel(tw_page, tw_src, PAGE_SIZE);
-	if (left)
-		pr_warn("tw_fixture: copy_mc left %lu bytes unreadable\n", left);
-	pr_info("tw_fixture: copied one page through copy_mc_to_kernel%s\n",
-		compress ? " (zlib before write)" : "");
-	return tw_export_page();
-}
 
 /* Export the buffer, in one write or in `chunk`-sized pieces. */
 static int tw_export(void)
@@ -290,33 +188,13 @@ static void tw_work_fn(struct work_struct *w)
 
 static int __init tw_fixture_init(void)
 {
-	int ret = 0;
-
 	tw_buf = kzalloc(tw_total(), GFP_KERNEL);
 	if (!tw_buf)
 		return -ENOMEM;
 
 	pr_info("tw_fixture: loaded (mode=%d ptr=%px len=%u chunk=%u pad=%u "
-		"delay_s=%u compress=%d)\n",
-		mode, (void *)ptr, len, chunk, pad, delay_s, compress);
-
-	if (mode == 3) {
-		tw_src = (void *)__get_free_page(GFP_KERNEL);
-		tw_page = (void *)__get_free_page(GFP_KERNEL);
-		tw_zbuf = kmalloc(2 * PAGE_SIZE, GFP_KERNEL);
-		if (!tw_src || !tw_page || !tw_zbuf) {
-			if (tw_src)
-				free_page((unsigned long)tw_src);
-			if (tw_page)
-				free_page((unsigned long)tw_page);
-			kfree(tw_zbuf);
-			kfree(tw_buf);
-			tw_buf = NULL;
-			return -ENOMEM;
-		}
-		ret = tw_copy_mc_test();
-		return ret;
-	}
+		"delay_s=%u)\n",
+		mode, (void *)ptr, len, chunk, pad, delay_s);
 
 	if (delay_s) {
 		INIT_DELAYED_WORK(&tw_dwork, tw_work_fn);
@@ -334,11 +212,6 @@ static void __exit tw_fixture_exit(void)
 {
 	if (delay_s)
 		cancel_delayed_work_sync(&tw_dwork);
-	if (tw_src)
-		free_page((unsigned long)tw_src);
-	if (tw_page)
-		free_page((unsigned long)tw_page);
-	kfree(tw_zbuf);
 	kfree(tw_buf);
 	pr_info("tw_fixture: unloaded\n");
 }

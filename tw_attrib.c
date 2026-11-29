@@ -91,7 +91,6 @@ static void tw_attrib_task(struct tw_attrib *a)
 	a->tgid = -1;
 	a->tgid_ns = -1;
 	a->tgid_known = false;
-	a->start_boottime_ns = 0;
 	strscpy(a->comm, current->comm, sizeof(a->comm));
 
 	if (current->flags & PF_KTHREAD) {
@@ -123,9 +122,6 @@ static void tw_attrib_task(struct tw_attrib *a)
 	a->tgid = task_tgid_nr(current);
 	a->tgid_ns = task_tgid_nr_ns(current, task_active_pid_ns(current));
 	a->tgid_known = true;
-	/* PID-recycle guard (§5 complication 6): the id alone is ambiguous
-	 * across time; the process start time disambiguates it. */
-	a->start_boottime_ns = current->start_boottime;
 }
 
 /* Q3 — which login session. Survives su and sudo; unset for kernel work. */

@@ -77,7 +77,6 @@ struct tw_attrib {
 	s32           tgid;            /* global (init-ns) tgid */
 	s32           tgid_ns;         /* tgid in the task's own PID namespace */
 	char          comm[TW_COMM_LEN];
-	u64           start_boottime_ns; /* PID-recycle guard (§5 complication 6) */
 	bool          tgid_known;      /* false => recorded as unknown */
 
 	/* 3. which login session */

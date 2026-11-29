@@ -134,7 +134,6 @@ struct actor {
 	unsigned int   meta;     /* /proc/<pid>/meta opens this window     */
 	u8             netmask;  /* distinct /proc/net tables this window  */
 	u8             ns;       /* namespace bits hit this window         */
-	u8             alerted;  /* §6: context never alerts, so always 0  */
 };
 
 static struct actor actors[ACTOR_SLOTS];
@@ -952,7 +951,6 @@ static void tw_actor_roll(struct actor *a, pid_t tgid, unsigned long now)
 		a->meta    = 0;
 		a->netmask = 0;
 		a->ns      = 0;
-		a->alerted = 0;
 	}
 }
 
@@ -1010,7 +1008,6 @@ static void tw_context_add(pid_t tgid, u8 ns_bit)
 	spin_lock_irqsave(&actors_lock, flags);
 	a->ns = tw_context_bits(a->meta, a->netmask) |
 		(ns_bit & ~(TW_NS_PROC | TW_NS_NET));
-	a->alerted = 0;   /* §6: context never alerts, so nothing to suppress */
 	spin_unlock_irqrestore(&actors_lock, flags);
 }
 
