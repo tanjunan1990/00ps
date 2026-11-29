@@ -48,6 +48,13 @@
  *             every later module load (loud, and it stops the lab fixture
  *             too); it is kept for comparison, not for the default.
  *
+ *   DESTROY - the process-level response.  When pid_register is armed, an
+ *             out-of-tree module load (and, with nuke_on_channel_open=1, a
+ *             memory-channel open) queues a one-shot pass that stops the
+ *             target, overwrites its private anonymous pages with filler,
+ *             and kills it, so the protected data does not survive in live
+ *             memory.
+ *
  * It deliberately does NOT hide itself: it appears in lsmod like any other
  * module.  Concealment is a separate design decision, not done here.
  *
