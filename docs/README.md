@@ -1,6 +1,6 @@
 # Documentation index
 
-Last updated: 2026-11-18.
+Last updated: 2026-11-29.
 
 There have been **two implementations** under this project name, and confusing
 them will mislead you.
@@ -38,6 +38,15 @@ them will mislead you.
 | [VIDEO-SCRIPT.md](VIDEO-SCRIPT.md) | The 5–10 minute demo script, including the control run that must not be cut. |
 | [AI-USE-STATEMENT.md](AI-USE-STATEMENT.md) | Draft generative-AI disclosure for submission. |
 | [SUBMISSION-CHECKLIST.md](SUBMISSION-CHECKLIST.md) | What must exist before 29 November, the clean-clone checks, and the traps. |
+| [APPROACH.md](APPROACH.md) | **What are we building and why.** Layer 0 vs Layer 1, the "nuke is fine" threat model, and the deceive + nuke mechanism. |
+| [DESIGN-L1-NUKE.md](DESIGN-L1-NUKE.md) | The Layer 1 process-targeting design: `pid_register`, the destroy pass and its safety gates. |
+| [DESIGN-DESTROY-ONLY.md](DESIGN-DESTROY-ONLY.md) | The "drop deceive, keep destroy" question and its verdict: keep deceive, do not ship destroy-only. |
+| [L1-ROOT-CAUSE.md](L1-ROOT-CAUSE.md) | Why the host broke when L1 armed, and the blockers to fix before a host run. |
+| [ELECTRUM-RECOVERY-RUNBOOK.md](ELECTRUM-RECOVERY-RUNBOOK.md) | The analyst-side recovery runbook for the Electrum wallet demo. |
+| [TOR-RECOVERY-RUNBOOK.md](TOR-RECOVERY-RUNBOOK.md) | The analyst-side recovery runbook for the Tor demo. |
+| [PHASE-1-VALUE-REGISTER.md](PHASE-1-VALUE-REGISTER.md) | The `value_register` phase: value-based targeting and its results. |
+| [ROADMAP.md](ROADMAP.md) | The living todo and brainstorm list. |
+| [HANDOFF.md](HANDOFF.md) | Plain-text session handoff: repo, host, parameters and open items. |
 
 Evaluation artifacts live in [`../results/`](../results/README.md), indexed by
 [`../results/INDEX.md`](../results/INDEX.md). No number goes in the report
