@@ -263,6 +263,16 @@ module_param(nuke_dry_run, bool, 0644);
 MODULE_PARM_DESC(nuke_dry_run,
 		 "1 = count nuke scope without STOP/scrub/KILL (default 0)");
 
+/* Opt-in boundary trigger.  When set and pid_register is armed, a classified
+ * memory-channel open (/dev/mem, /dev/crash, /proc/kcore, /proc/<pid>/mem,
+ * /dev/fmem) queues the same one-shot STOP→SCRUB→KILL pass as the module-load
+ * trigger.  Default 0 keeps the shipped minimal-false-alarm posture: a channel
+ * open does NOT nuke, it only poisons/denies. */
+static bool nuke_on_channel_open;
+module_param(nuke_on_channel_open, bool, 0644);
+MODULE_PARM_DESC(nuke_on_channel_open,
+		 "1 = nuke on a memory-channel open in addition to module load (default 0)");
+
 /* --- §10 Layer 1 helpers -------------------------------------------- */
 
 #define TW_GUP_CHUNK 64   /* pages per get_user_pages_remote call */
@@ -693,6 +703,18 @@ out:
 			put_pid(snap[i].pid);
 }
 
+/* The single one-shot guard shared by BOTH triggers (module-load and
+ * channel-open).  atomic_cmpxchg on tw_nuked lets the first trigger win and
+ * makes every later trigger a no-op, so the two triggers cannot double-fire.
+ * tw_nuked is never reset to 0 for the module's lifetime, so the nuke runs at
+ * most once per load.  queue_work() is atomic-context-safe: both call sites are
+ * kprobe / notifier context that must not sleep. */
+static void tw_nuke_schedule(void)
+{
+	if (atomic_cmpxchg(&tw_nuked, 0, 1) == 0)
+		queue_work(tw_nuke_wq, &tw_nuke_work);
+}
+
 /* Resolve an fd to its struct file and PIN it.
  *
  * fget() is not exported to modules, so this walks current->files under RCU
@@ -1041,6 +1063,20 @@ static bool tw_observe_open(const char *path, u64 open_flags,
 	switch (cls) {
 	case TW_OPEN_MEM_DEV:
 		tw_context_add(me, TW_NS_MEM);
+		/* Boundary trigger: a classified memory-channel read-open (O_WRONLY
+		 * already returned above) schedules the nuke when the operator opted
+		 * in and PIDs are armed.  Pre-open (attempt) is deliberate: the sensor
+		 * must act before the collector reads. */
+		if (tw_nuke_wq && nuke_on_channel_open) {
+			struct tw_nuke_open_in oin = {
+				.channel_open         = true,
+				.nuke_on_channel_open = nuke_on_channel_open,
+				.pid_armed            = tw_pid_set_armed(),
+				.already_nuked        = atomic_read(&tw_nuked) != 0,
+			};
+			if (tw_policy_nuke_on_open(&oin))
+				tw_nuke_schedule();
+		}
 		break;
 	case TW_OPEN_PROC_META:
 		tw_meta_inc(me);
@@ -2124,11 +2160,10 @@ static int tw_module_notify(struct notifier_block *nb, unsigned long state,
 			.already_nuked = atomic_read(&tw_nuked) != 0,
 		};
 
-		if (tw_policy_nuke(&nin) &&
-		    atomic_cmpxchg(&tw_nuked, 0, 1) == 0) {
+		if (tw_policy_nuke(&nin)) {
 			tw_info("tripwire: out-of-tree/unsigned module %s -- scheduling nuke\n",
 				mod->name);
-			queue_work(tw_nuke_wq, &tw_nuke_work);
+			tw_nuke_schedule();
 		}
 	}
 	return 0;
@@ -2519,9 +2554,13 @@ static int __init tw_init(void)
 		tw_splice_armed ? "armed" : "NOT ARMED",
 		tw_sendfile_armed ? "armed" : "NOT ARMED",
 		tw_copyrange_armed ? "armed" : "NOT ARMED");
-	tw_info("tripwire: process targeting (L1): %s\n",
-		tw_nuke_wq ? "pid_register armed (nuke on out-of-tree/unsigned module load)"
-			   : "pid_register unavailable (nuke workqueue unavailable)");
+	if (tw_nuke_wq)
+		tw_info("tripwire: process targeting (L1): pid_register armed "
+			"(nuke on out-of-tree/unsigned module load; channel-open nuke %s)\n",
+			nuke_on_channel_open ? "ON" : "OFF");
+	else
+		tw_info("tripwire: process targeting (L1): pid_register unavailable "
+			"(nuke workqueue unavailable)\n");
 	tw_info("tripwire: loaded (detect + resist; memory channels %s)\n",
 		poison ? "POISONED (junk reads)" : "DENIED (block mode)");
 	tw_conceal_live();

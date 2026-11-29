@@ -352,6 +352,39 @@ static void test_policy_nuke(void)
 }
 
 /*
+ * Boundary trigger — nuke_on_channel_open: run STOP→SCRUB→KILL exactly once,
+ * only when a memory channel was opened, the operator opted in, and PIDs are
+ * armed.
+ */
+static void test_policy_nuke_on_open(void)
+{
+	struct tw_nuke_open_in in = {
+		.channel_open = false,
+		.nuke_on_channel_open = false,
+		.pid_armed = false,
+		.already_nuked = false,
+	};
+
+	TW_CHECK(!tw_policy_nuke_on_open(&in), "no open and opt-in off: no nuke");
+
+	in.channel_open = true;
+	TW_CHECK(!tw_policy_nuke_on_open(&in),
+		 "a channel open with the opt-in off (default 0) does not nuke");
+
+	in.nuke_on_channel_open = true;
+	TW_CHECK(!tw_policy_nuke_on_open(&in),
+		 "the opt-in without an armed PID does not nuke");
+
+	in.pid_armed = true;
+	TW_CHECK(tw_policy_nuke_on_open(&in),
+		 "channel open + opt-in + armed PIDs triggers the nuke");
+
+	in.already_nuked = true;
+	TW_CHECK(!tw_policy_nuke_on_open(&in),
+		 "one-shot: an already-nuked open never fires again");
+}
+
+/*
  * §10 — the critical-PID guard: any refuse input blocks both arm and kill.
  */
 static void test_nuke_refuse(void)
@@ -487,6 +520,7 @@ int main(void)
 	test_short_write_must_still_be_scanned();
 	test_canary_split_at_a_non_boundary_alignment();
 	test_policy_nuke();
+	test_policy_nuke_on_open();
 	test_nuke_refuse();
 	test_fill_deterministic_and_varied();
 	test_fill_plausible_page();

@@ -538,6 +538,26 @@ static inline bool tw_policy_nuke(const struct tw_nuke_in *in)
 	return in->module_load_flagged && in->pid_armed && !in->already_nuked;
 }
 
+/* Boundary trigger (nuke_on_channel_open): run STOP→SCRUB→KILL exactly once,
+ * only when a memory channel was opened, the operator opted in, and PIDs are
+ * armed.  `already_nuked` is the fast-path mirror of the shared atomic guard;
+ * the authoritative one-shot is atomic_cmpxchg on tw_nuked inside
+ * tw_nuke_schedule(). */
+struct tw_nuke_open_in {
+	bool channel_open;         /* tw_path_class() == TW_OPEN_MEM_DEV */
+	bool nuke_on_channel_open; /* the new module parameter */
+	bool pid_armed;
+	bool already_nuked;
+};
+
+static inline bool tw_policy_nuke_on_open(const struct tw_nuke_open_in *in)
+{
+	return in->channel_open &&
+	       in->nuke_on_channel_open &&
+	       in->pid_armed &&
+	       !in->already_nuked;
+}
+
 /* Critical-PID refuse list, identical at arm time and kill time. */
 struct tw_guard_in {
 	bool tgid_le_one;
